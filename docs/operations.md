@@ -1,5 +1,10 @@
 # 运行与回退
 
+## 无线稳定性
+
+- [当前 ZWRT 的 mt7915e](https://github.com/fxfall/ZWRT/blob/c30d78536dc16669bb247e85bb5248e023d63c21/package/kernel/mt76/Makefile#L235-L244) 通过 `wed_enable=Y` 接入 WED。锁定的 [mt76 驱动](https://github.com/openwrt/mt76/blob/d51a5f8f10cf69823c7a7711f8b856d868edade4/mt7915/mmio.c#L16-L18) 应用 ZWRT 补丁后没有旧参数 `zte_woe_en`。不迁移旧版 modules.d 和 modprobe.d 的覆盖文件。上游 [#255 的 G7615AV5 复测](https://github.com/fxfall/ZWRT/issues/255#issuecomment-7890320767) 和 [#297](https://github.com/fxfall/ZWRT/issues/297) 可作参考。真机启用无线后还需验证多客户端集中重连和持续上行。
+- 新建双频配置默认设置 `he_bss_color_enabled=0`。[当前 hostapd](https://github.com/fxfall/ZWRT/blob/c30d78536dc16669bb247e85bb5248e023d63c21/package/network/services/hostapd/Makefile#L10-L14) 在颜色切换结束、信标更新失败时仍会将 `cca_in_progress` 置回 1，后续信标更新可能受阻。先关闭 BSS Color，保留 Wi-Fi 6。已有无线配置保持原值。升级驱动或 hostapd 后，复查颜色切换失败后的恢复逻辑，并在同频干扰下检查 `logread` 是否反复出现 `Cannot set beacons during CCA period`。
+
 ## 代理启用条件
 
 原生服务使用 `/usr/libexec/sing-box-zxsec/sing-box`。系统命令 `/usr/bin/sing-box` 是指向该程序的软链接。独立安装时不要把 .gz 直接当作 ELF。正式固件已经集成内核，无需重复安装。

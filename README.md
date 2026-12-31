@@ -76,7 +76,11 @@ CONFIG_PACKAGE_luci-i18n-ttyd-zh-cn=y
 
 ## 首次启动
 
-**先保护管理入口。** 本仓沿用 ZWRT 的[主机名](https://github.com/fxfall/ZWRT/blob/c30d78536dc16669bb247e85bb5248e023d63c21/package/base-files/files/bin/config_generate#L316) `ZWRT`，`root` 初始无密码。未指定板级无线配置时，[无线脚本](https://github.com/fxfall/ZWRT/blob/c30d78536dc16669bb247e85bb5248e023d63c21/package/network/config/wifi-scripts/files/lib/wifi/mac80211.uc#L86-L124) 默认启用开放的 `ZWRT-2G` 和 `ZWRT-5G`。断开上联仍可通过无线访问 LAN。首次开机请确保无线环境可信，立即在 LuCI 设置管理密码，并为两个频段设置强密码和 WPA2/WPA3 加密或禁用无线。
+**正式固件全新安装后，主机名为 `Trouvai11e`，双频 Wi-Fi 默认关闭。** [无线初始化补丁](patches/zwrt/0003-wireless.patch) 为 2.4 GHz 和 5 GHz 分别预设 `ZWRT-2.4G` 和 `ZWRT-5G`，预选 WPA2-PSK，不内置密码。保留配置升级会沿用已有的主机名和无线设置。救援镜像沿用上游设置。
+
+1. 电脑用网线直连 LAN2–4 中的一个，打开 `http://192.168.10.1`。用初始无密码的 `root` 登录，先在「系统 → 管理权」设置管理密码。
+2. 进入「网络 → 无线」，编辑需要的频段，在「无线安全」中设置独立的强密码，保存并应用。
+3. 回到无线概况，手动启用已设置密码的频段。设置管理密码不会自动开启 Wi-Fi。无线稳定性参数见[运行与回退](docs/operations.md#无线稳定性)。
 
 - LAN1（2.5G）作为 DHCP WAN。其余 LAN 口接入下游网络，默认网关和管理地址为 `192.168.10.1/24`。上游网络不能与此网段重叠。
 - LAN 默认提供 DHCPv4。若用单臂旁路由，在接入主路由前先将 LAN 地址改为主网段内未占用且不在 DHCP 地址池中的静态地址，网关和 DNS 指向主路由，关闭本机 LAN 的 DHCP 服务。通过 LAN 接入，按需将客户端网关指向旁路由。

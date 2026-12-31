@@ -238,11 +238,16 @@ pub(crate) fn upgrade(
         ("etc/config/prism", "option enabled '0'"),
         ("etc/config/prism", "option core_type 'singbox'"),
         ("etc/init.d/sb-native", "profile.json"),
+        ("etc/uci-defaults/99-zz-g7615", "hostname=Trouvai11e"),
         ("etc/uci-defaults/99-zz-g7615", "192.168.10.1"),
         ("etc/uci-defaults/99-zz-g7615", "lan1"),
     ] {
         contains(&root, name, needle)?;
     }
+    execute(
+        Command::new("bash").arg("tests/wireless.sh").arg(&root),
+        "first-boot and preserved Wi-Fi settings",
+    )?;
     ensure!(
         root.join("etc/rc.d/S96sb-native").is_symlink(),
         "native service disabled"
