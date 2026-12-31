@@ -32,6 +32,11 @@ impl Images {
         Ok(info.into())
     }
 }
+fn matches_board(name: &str, suffix: &str) -> bool {
+    name.strip_suffix(suffix)
+        .is_some_and(|prefix| prefix.ends_with("-zte_g7615av5"))
+}
+
 fn unique(dir: &Path, end: &str) -> Result<PathBuf> {
     let mut found = vec![];
     for entry in fs::read_dir(dir)? {
@@ -39,7 +44,7 @@ fn unique(dir: &Path, end: &str) -> Result<PathBuf> {
         let name = entry.file_name();
         let s = name.to_string_lossy();
         if entry.file_type()?.is_file() && s.ends_with(end) {
-            ensure!(s.contains("-zte_g7615av5-"), "unexpected target: {s}");
+            ensure!(matches_board(&s, end), "unexpected target: {s}");
             found.push(entry.path());
         }
     }
@@ -247,4 +252,24 @@ pub(crate) fn build_tag() -> Result<String> {
         Err(err) => return Err(err.into()),
     };
     Ok(format!("g7615av5-full-{id}"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::matches_board;
+
+    #[test]
+    fn board_must_immediately_precede_the_artifact_suffix() {
+        for suffix in [".manifest", "-initramfs.itb", "-squashfs-sysupgrade.bin"] {
+            for (model, expected) in [
+                ("zte_g7615av5", true),
+                ("zte_g7615av5-nowifi", false),
+                ("zte_g7615av50", false),
+                ("zte_f7005mv3", false),
+            ] {
+                let name = format!("zwrt-zte-zx279133-{model}{suffix}");
+                assert_eq!(matches_board(&name, suffix), expected, "{name}");
+            }
+        }
+    }
 }
