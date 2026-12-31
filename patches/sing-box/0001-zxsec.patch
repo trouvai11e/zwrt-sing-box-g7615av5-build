@@ -2549,10 +2549,10 @@ index 0000000000000000000000000000000000000000..13b4e62aaee6ef4391b07ad1cc599f53
 +}
 diff --git a/common/zxsec/direct_offload.go b/common/zxsec/direct_offload.go
 new file mode 100644
-index 0000000000000000000000000000000000000000..b465f70fbc02641a24124e1e0d68faabc8ab697a
+index 0000000000000000000000000000000000000000..577bddb988086e20dd34911d96b728e13db4cfd6
 --- /dev/null
 +++ b/common/zxsec/direct_offload.go
-@@ -0,0 +1,776 @@
+@@ -0,0 +1,772 @@
 +// SPDX-License-Identifier: MIT
 +package zxsec
 +
@@ -2606,8 +2606,7 @@ index 0000000000000000000000000000000000000000..b465f70fbc02641a24124e1e0d68faab
 +	nftaSetElemExpiration = uint16(5)
 +)
 +
-+// DirectOffloadTelemetry exposes runtime counters for dynamic DIRECT Real-IP
-+// dual-channel offload to NPU `tun_direct_ht` (0x0e) + `inet prism @dynamic_direct_v4/@dynamic_direct_v6`.
++// DirectOffloadTelemetry reports nftables updates and NPU ioctl submissions.
 +type DirectOffloadTelemetry struct {
 +	Supported           bool   `json:"supported"`
 +	ActiveEntries       int    `json:"active_lru_entries"`
@@ -2623,7 +2622,8 @@ index 0000000000000000000000000000000000000000..b465f70fbc02641a24124e1e0d68faab
 +	NetlinkErrors       uint64 `json:"netlink_errors"`
 +	BackoffSkips        uint64 `json:"backoff_skips"`
 +	NPUBatchesSent      uint64 `json:"npu_batches_sent"`
-+	NPUElementsSynced   uint64 `json:"npu_elements_synced"`
++	NPUSubmitted        uint64 `json:"npu_elements_submitted"`
++	NPUElementsSynced   uint64 `json:"npu_elements_synced"` // The locked driver reports no confirmed installations.
 +	NPUIoctlErrors      uint64 `json:"npu_ioctl_errors"`
 +	SQMTunnelQoSStamped uint64 `json:"sqm_tunnel_qos_stamped"`
 +}
@@ -2762,8 +2762,6 @@ index 0000000000000000000000000000000000000000..b465f70fbc02641a24124e1e0d68faab
 +	return true, evicted
 +}
 +
-+// clearPushStamp resets pushedAtNano when enqueue or Netlink sync fails so
-+// subsequent connections retry pushing the IP once nftables becomes ready.
 +func (l *directOffloadLRU) clearPushStamp(keys ...directIPKey) {
 +	l.mu.Lock()
 +	for _, k := range keys {
@@ -2826,7 +2824,7 @@ index 0000000000000000000000000000000000000000..b465f70fbc02641a24124e1e0d68faab
 +	netlinkErrors     atomic.Uint64
 +	backoffSkips      atomic.Uint64
 +	npuBatchesSent    atomic.Uint64
-+	npuElementsSynced atomic.Uint64
++	npuSubmittedCount atomic.Uint64
 +	npuIoctlErrors    atomic.Uint64
 +}
 +
@@ -3094,8 +3092,6 @@ index 0000000000000000000000000000000000000000..b465f70fbc02641a24124e1e0d68faab
 +
 +		now := m.nowFn()
 +
-+		// Channel 1: Direct binary 0x0e ioctl into kernel NPU IDM RX tun_direct_ht (< 5 us, zero fork).
-+		// Decoupled from Netlink backoff (FG-PRISM3-49) so NPU bypass stays active independently.
 +		if m.openNPU != nil && (npuBackoffUntil.IsZero() || !now.Before(npuBackoffUntil)) {
 +			if npuConn == nil {
 +				c, err := m.openNPU()
@@ -3122,7 +3118,7 @@ index 0000000000000000000000000000000000000000..b465f70fbc02641a24124e1e0d68faab
 +						npuBackoffUntil = now.Add(directOffloadBackoffMissing)
 +					} else {
 +						m.npuBatchesSent.Add(1)
-+						m.npuElementsSynced.Add(uint64(len(npuAddrs)))
++						m.npuSubmittedCount.Add(uint64(len(npuAddrs)))
 +					}
 +				}
 +			}
@@ -3299,7 +3295,7 @@ index 0000000000000000000000000000000000000000..b465f70fbc02641a24124e1e0d68faab
 +		NetlinkErrors:       m.netlinkErrors.Load(),
 +		BackoffSkips:        m.backoffSkips.Load(),
 +		NPUBatchesSent:      m.npuBatchesSent.Load(),
-+		NPUElementsSynced:   m.npuElementsSynced.Load(),
++		NPUSubmitted:        m.npuSubmittedCount.Load(),
 +		NPUIoctlErrors:      m.npuIoctlErrors.Load(),
 +		SQMTunnelQoSStamped: zx279133sec.SQMTunnelQoSStampedCount(),
 +	}
@@ -3318,7 +3314,7 @@ index 0000000000000000000000000000000000000000..b465f70fbc02641a24124e1e0d68faab
 +	m.netlinkErrors.Store(0)
 +	m.backoffSkips.Store(0)
 +	m.npuBatchesSent.Store(0)
-+	m.npuElementsSynced.Store(0)
++	m.npuSubmittedCount.Store(0)
 +	m.npuIoctlErrors.Store(0)
 +}
 +
@@ -3410,10 +3406,10 @@ index 0000000000000000000000000000000000000000..62c22180222147848e63b0afb3fb71e9
 +}
 diff --git a/common/zxsec/direct_offload_test.go b/common/zxsec/direct_offload_test.go
 new file mode 100644
-index 0000000000000000000000000000000000000000..0c936a81a9fd1ef6e7907230aa04601252b2646e
+index 0000000000000000000000000000000000000000..d2e3115c334edfa254d3cbde44c8335f026e6765
 --- /dev/null
 +++ b/common/zxsec/direct_offload_test.go
-@@ -0,0 +1,786 @@
+@@ -0,0 +1,785 @@
 +// SPDX-License-Identifier: MIT
 +package zxsec
 +
@@ -4097,7 +4093,6 @@ index 0000000000000000000000000000000000000000..0c936a81a9fd1ef6e7907230aa046012
 +	}
 +
 +	// Phase 2: Advance past 2s NPU backoff, NPU becomes ready, and Netlink temporarily fails (-ENOENT).
-+	// NPU tun_direct_ht MUST still receive ip6 immediately!
 +	mu.Lock()
 +	now = now.Add(3 * time.Second)
 +	nftErr = -int32(syscall.ENOENT)
@@ -4109,7 +4104,7 @@ index 0000000000000000000000000000000000000000..0c936a81a9fd1ef6e7907230aa046012
 +	mgr.record("tun", false, 1, true, ip6)
 +	deadline = time.Now().Add(2 * time.Second)
 +	for time.Now().Before(deadline) {
-+		if mgr.snapshot().NPUElementsSynced >= 1 && mgr.snapshot().NetlinkErrors >= 1 {
++		if mgr.snapshot().NPUSubmitted >= 1 && mgr.snapshot().NetlinkErrors >= 1 {
 +			break
 +		}
 +		time.Sleep(5 * time.Millisecond)
@@ -4134,7 +4129,7 @@ index 0000000000000000000000000000000000000000..0c936a81a9fd1ef6e7907230aa046012
 +	ttl6 := mockNPU.pushed[ip6]
 +	mockNPU.mu.Unlock()
 +	if ttl6 != npuDirectHTTimeoutSec {
-+		t.Fatalf("expected NPU tun_direct_ht TTL=%ds for %s, got %d", npuDirectHTTimeoutSec, ip6, ttl6)
++		t.Fatalf("expected submitted NPU TTL=%ds for %s, got %d", npuDirectHTTimeoutSec, ip6, ttl6)
 +	}
 +}
 +
@@ -4593,10 +4588,10 @@ index 0000000000000000000000000000000000000000..403fb36108ae158bf2fe53a6d067c05e
 +}
 diff --git a/common/zxsec/memtune.go b/common/zxsec/memtune.go
 new file mode 100644
-index 0000000000000000000000000000000000000000..e18a7aa1f44c88278ac854adf5c26ee3b52af9e1
+index 0000000000000000000000000000000000000000..dc459f290ba46a3449e22d6ff53e18d5e2ca8836
 --- /dev/null
 +++ b/common/zxsec/memtune.go
-@@ -0,0 +1,187 @@
+@@ -0,0 +1,189 @@
 +// SPDX-License-Identifier: MIT
 +package zxsec
 +
@@ -4606,6 +4601,7 @@ index 0000000000000000000000000000000000000000..e18a7aa1f44c88278ac854adf5c26ee3
 +	"os"
 +	"runtime"
 +	"runtime/debug"
++	"runtime/metrics"
 +	"strconv"
 +	"strings"
 +	"sync"
@@ -4758,8 +4754,9 @@ index 0000000000000000000000000000000000000000..e18a7aa1f44c88278ac854adf5c26ee3
 +	var ms runtime.MemStats
 +	runtime.ReadMemStats(&ms)
 +
-+	curGC := debug.SetGCPercent(100)
-+	debug.SetGCPercent(curGC)
++	samples := []metrics.Sample{{Name: "/gc/gogc:percent"}}
++	metrics.Read(samples)
++	curGC := int(samples[0].Value.Uint64())
 +
 +	curLimit := debug.SetMemoryLimit(-1)
 +	var limitMiB int64
@@ -4857,10 +4854,10 @@ index 0000000000000000000000000000000000000000..034c30e9a18a15b1ae12655a08597859
 +var RawConnForTest = extractRawConn
 diff --git a/common/zxsec/ss_fastpath.go b/common/zxsec/ss_fastpath.go
 new file mode 100644
-index 0000000000000000000000000000000000000000..28e89d9dbcae29b93461112e68fa4e4e9937251f
+index 0000000000000000000000000000000000000000..d078e3816e38b7701230250bdd08f7f5a4c7c947
 --- /dev/null
 +++ b/common/zxsec/ss_fastpath.go
-@@ -0,0 +1,305 @@
+@@ -0,0 +1,289 @@
 +// SPDX-License-Identifier: MIT
 +package zxsec
 +
@@ -4937,31 +4934,15 @@ index 0000000000000000000000000000000000000000..28e89d9dbcae29b93461112e68fa4e4e
 +}
 +
 +func extractRawConn(v any) syscall.RawConn {
-+	for i := 0; i < 8 && v != nil; i++ {
-+		if sc, ok := v.(syscall.Conn); ok {
-+			if raw, err := sc.SyscallConn(); err == nil && raw != nil {
-+				return raw
-+			}
-+		}
-+		if up, ok := v.(interface{ Upstream() any }); ok {
-+			next := up.Upstream()
-+			if next == v {
-+				break
-+			}
-+			v = next
-+			continue
-+		}
-+		if nc, ok := v.(interface{ NetConn() net.Conn }); ok {
-+			next := nc.NetConn()
-+			if next == v {
-+				break
-+			}
-+			v = next
-+			continue
-+		}
-+		break
++	conn, ok := v.(*net.TCPConn)
++	if !ok {
++		return nil
 +	}
-+	return nil
++	raw, err := conn.SyscallConn()
++	if err != nil {
++		return nil
++	}
++	return raw
 +}
 +
 +func (c *zxsecSSFastConn) tryBindTXLocked() bool {
@@ -5025,7 +5006,7 @@ index 0000000000000000000000000000000000000000..28e89d9dbcae29b93461112e68fa4e4e
 +	c.txArena = zx279133sec.NewSSArenaWriter(aead, maxChunk)
 +	c.txNonce = nonce
 +	c.txDst = dst
-+	c.txDstRaw = extractRawConn(dst)
++	c.txDstRaw = extractRawConn(N.UnwrapWriter(dst))
 +	c.txReady = true
 +	return true
 +}
@@ -5097,7 +5078,7 @@ index 0000000000000000000000000000000000000000..28e89d9dbcae29b93461112e68fa4e4e
 +	c.rxArena = zx279133sec.NewSSArenaReader(aead, 0xFFFF)
 +	c.rxNonce = nonce
 +	c.rxSrc = src
-+	c.rxSrcRaw = extractRawConn(src)
++	c.rxSrcRaw = extractRawConn(N.UnwrapReader(src))
 +	c.rxReady = true
 +	return true
 +}
@@ -10997,10 +10978,10 @@ index 0000000000000000000000000000000000000000..5835bc98a03f1002958031b971e07bfe
 +}
 diff --git a/third_party/go-zx279133-sec/hw_gcm_large_linux.go b/third_party/go-zx279133-sec/hw_gcm_large_linux.go
 new file mode 100644
-index 0000000000000000000000000000000000000000..0d1a116bd448be29334944127d992419e7f4b06b
+index 0000000000000000000000000000000000000000..95a857f30df89059081c37fe511943022b71b707
 --- /dev/null
 +++ b/third_party/go-zx279133-sec/hw_gcm_large_linux.go
-@@ -0,0 +1,254 @@
+@@ -0,0 +1,257 @@
 +//go:build linux
 +
 +// SPDX-License-Identifier: MIT
@@ -11183,6 +11164,10 @@ index 0000000000000000000000000000000000000000..0d1a116bd448be29334944127d992419
 +}
 +
 +func (h *gcmLargeHelper) ctrChunks(slotOff uint32, slotBuf, nonce, src, dst []byte, submit func(Op) (int32, error)) bool {
++	if len(src) > len(slotBuf)&^15 {
++		return false
++	}
++	copy(slotBuf, src)
 +
 +	const chunkCap = 32768
 +	var iv [16]byte
@@ -11195,23 +11180,22 @@ index 0000000000000000000000000000000000000000..0d1a116bd448be29334944127d992419
 +			n = chunkCap
 +		}
 +		hwLen := (n + 15) &^ 15
-+		copy(slotBuf[:n], src[off:off+n])
 +		if hwLen > n {
-+			clear(slotBuf[n:hwLen])
++			clear(slotBuf[off+n : off+hwLen])
 +		}
 +		binary.BigEndian.PutUint32(iv[12:16], ctr)
 +		var op Op
 +		op.SessID = h.ctrSessID
 +		op.Dir = DirEncrypt // CTR encrypt == decrypt
-+		op.DataOff = slotOff
++		op.DataOff = slotOff + uint32(off)
 +		op.PayloadLen = uint32(hwLen)
 +		op.IV = iv
 +		if status, err := submit(op); err != nil || status != 0 {
 +			return false
 +		}
-+		copy(dst[off:off+n], slotBuf[:n])
 +		ctr += uint32(hwLen / 16)
 +	}
++	copy(dst, slotBuf[:len(src)])
 +	return true
 +}
 +
@@ -11830,10 +11814,10 @@ index 0000000000000000000000000000000000000000..d1629126fa4afe3944cde735b5a9f312
 +}
 diff --git a/third_party/go-zx279133-sec/npu_tun_v2_linux.go b/third_party/go-zx279133-sec/npu_tun_v2_linux.go
 new file mode 100644
-index 0000000000000000000000000000000000000000..676146d1308dba77ed151d2827c1652dd1c8e7ef
+index 0000000000000000000000000000000000000000..e27e1ed45e77dbc450458ec9e4ab1916a11e4761
 --- /dev/null
 +++ b/third_party/go-zx279133-sec/npu_tun_v2_linux.go
-@@ -0,0 +1,94 @@
+@@ -0,0 +1,93 @@
 +//go:build linux
 +
 +// SPDX-License-Identifier: MIT
@@ -11871,8 +11855,7 @@ index 0000000000000000000000000000000000000000..676146d1308dba77ed151d2827c1652d
 +	return syscall.Close(fd)
 +}
 +
-+// PushDirectBatch submits up to NPUTunV2DirectBatchMax IPv4/IPv6 Real-IPs per ioctl
-+// directly into the kernel NPU IDM RX 4-way tun_direct_ht cache (< 5 us, zero fork).
++// PushDirectBatch submits IP addresses to the driver. Success only acknowledges the ioctl.
 +func (c *NPUCtlDirectConn) PushDirectBatch(addrs []netip.Addr, ttlSec uint16) error {
 +	if c == nil || c.fd < 0 {
 +		return ErrUnavailable

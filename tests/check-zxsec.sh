@@ -18,10 +18,10 @@ case ${1:-} in
         case $port in ''|*[!0-9]*) exit 2;; esac
         case $delay in ''|*[!0-9]*) exit 2;; esac
         [ "$port" -ge 1 ] && [ "$port" -le 65535 ] && [ "$delay" -ge 1 ] || exit 2
-        for device in /dev/zx279133-sec /dev/zx279133-ctl; do
+        for device in /dev/zx279133-sec /dev/nnp; do
             [ -c "$device" ] || echo "未检测到设备 $device" >&2
         done
-        echo '从标准输入读取 Clash API 密钥，无密钥时输入空行。' >&2
+        echo '从标准输入读取独立的 Clash API 密钥。' >&2
         IFS= read -r secret || exit 2
         case $secret in *'"'*|*'\'*|*[[:cntrl:]]*) echo '密钥包含不支持的字符' >&2; exit 2;; esac
         first=$(snapshot)
@@ -59,7 +59,7 @@ function loadsample(n,    s, i, key, v) {
     }
     if (!num[n]) { print "缺少硬件计数"; exit 2 }
 }
-BEGIN { sample=1; keys=split("ktls_tx_upgraded ktls_rx_upgraded ktls_fallback_pd1 elements_synced npu_elements_synced",names," ") }
+BEGIN { sample=1; keys=split("ktls_tx_upgraded ktls_rx_upgraded ktls_fallback_pd1 elements_synced npu_elements_submitted npu_elements_synced",names," ") }
 /^---$/ { sample++; next }
 { json[sample] = json[sample] $0 }
 END {

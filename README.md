@@ -13,13 +13,13 @@
 | 硬件加解密 | 启动时探测 `/dev/zx279133-sec`。受支持的 AES 运算可交给 BTTL SEC 引擎。小数据块按阈值走软件路径，设备不可用时回退到软件实现。 |
 | TLS 传输 | 对满足条件的 TCP、TLS 1.3 和 AES-GCM 连接尝试使用 Linux kTLS 发送数据，减少用户态处理。是否生效取决于内核、驱动和实际协商的算法。 |
 | Shadowsocks | 兼容的 AEAD 和 AEAD-2022 连接沿用原协议握手，握手完成后可批量提交数据块，减少中间拷贝与系统调用。 |
-| NPU 直连 | 跟踪 sing-box 判定为直连的流量，将符合条件的公网目的地址批量同步给 NPU。排除内网、FakeIP 和依赖来源或端口的规则，避免将局部直连策略扩展到其他终端。 |
+| NNP 直连请求 | sing-box 通过 `/dev/nnp` 批量提交符合条件的公网直连目的地址，排除内网、FakeIP 和依赖来源或端口的规则。[锁定驱动的 DIRECT_BATCH](https://github.com/fxfall/ZWRT/blob/c30d78536dc16669bb247e85bb5248e023d63c21/package/kernel/nnp/src/nnp_ctl_cdev.c#L2193-L2228) 只更新计数，未使用地址和 TTL 写入转发表。 |
 | TUN 收发 | Linux 下根据协议栈和 MTU 自动选择 GSO 分段卸载，减少逐包处理。配置中无需添加已移除的 `gso` 字段。 |
 | 内存管理 | 读取系统内存，为小内存设备调整 Go 垃圾回收频率与内存软上限。显式配置和环境变量优先。例如识别为 512 MiB 档时，默认使用 `GOGC=50` 和 56 MiB 软上限。 |
 
 **如何确认加速生效**　先在 LuCI 的中兴诊断页面观察 NPU 路径和计数器，再结合 `logread | grep ZXSEC` 检查硬件探测及回退记录。若已配置受保护的本机诊断接口，可进一步核对 kTLS 和直连计数器，见[运行与回退](docs/operations.md)。实际吞吐量受节点协议、路由规则、驱动和链路限制，需在真机上测量。
 
-原生服务设置 `SINGBOX_NO_PRISM_NFT=1`，保留 NPU 直连同步，跳过 Prism 的动态 nftables 集合。首次启动时 Prism 默认关闭。用户提供有效配置后，sing-box 才会接管计划内的流量。
+原生服务设置 `SINGBOX_NO_PRISM_NFT=1`，保留 NNP 直连请求，跳过 Prism 的动态 nftables 集合。首次启动时 Prism 默认关闭。用户提供有效配置后，sing-box 才会接管计划内的流量。
 
 ## 获取固件
 
