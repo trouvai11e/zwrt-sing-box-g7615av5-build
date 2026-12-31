@@ -1,0 +1,70 @@
+diff --git a/common/zxsec/direct_offload.go b/common/zxsec/direct_offload.go
+index dae6435b2a210fb0c433cfc5589d4065d94b073d..c0d50502b5793cb4f5910127942b4bf53f1e7f51 100644
+--- a/common/zxsec/direct_offload.go
++++ b/common/zxsec/direct_offload.go
+@@ -647,6 +647,10 @@ func (m *directOffloadManager) runWorker() {
+ 			}
+ 		}
+ 
++		if isZXSecEnvFlagTrue("SINGBOX_NO_PRISM_NFT") {
++			continue
++		}
++
+ 		// Channel 2: Atomic NFNL_SUBSYS_NFTABLES batch into inet prism @dynamic_direct_v4/v6.
+ 		if !backoffUntil.IsZero() && now.Before(backoffUntil) {
+ 			if len(v4Batch) > 0 {
+diff --git a/common/zxsec/linux.go b/common/zxsec/linux.go
+index 403fb36108ae158bf2fe53a6d067c05eb47a8630..dc5a6593a0a7e91a43f00cdfe769fdc1f873affc 100644
+--- a/common/zxsec/linux.go
++++ b/common/zxsec/linux.go
+@@ -16,7 +16,7 @@ import (
+ )
+ 
+ const (
+-	zteNPUCtlDevPath       = "/dev/zx279133-ctl"
++	zteNPUCtlDevPath       = "/dev/nnp"
+ 	zteNPUCtlVersion       = 2
+ 	zteNPUTunOpSetCmd      = 1
+ 	zteNPUTunCmdMax        = 512
+diff --git a/third_party/go-zx279133-sec/npu_tun_v2.go b/third_party/go-zx279133-sec/npu_tun_v2.go
+index d1629126fa4afe3944cde735b5a9f312184e8140..657d471daed24a1632586aa7693147ba0532259b 100644
+--- a/third_party/go-zx279133-sec/npu_tun_v2.go
++++ b/third_party/go-zx279133-sec/npu_tun_v2.go
+@@ -14,7 +14,7 @@ import (
+ 
+ // Exact binary UAPI 0x0e constants & structures mirroring include/uapi/linux/zte_npu_ctl.h.
+ const (
+-	NPUCtlDevPath = "/dev/zx279133-ctl"
++	NPUCtlDevPath = "/dev/nnp"
+ 	NPUCtlVersion = 2
+ 	NPUCtlMagic   = uintptr('N') // 0x4e (FG-PRISM3-22 / FG-PRISM3-44)
+ 
+diff --git a/third_party/go-zx279133-sec/npu_tun_v2_linux.go b/third_party/go-zx279133-sec/npu_tun_v2_linux.go
+index 676146d1308dba77ed151d2827c1652dd1c8e7ef..b9586c719c18a383e139ff0e12f8df57500ad101 100644
+--- a/third_party/go-zx279133-sec/npu_tun_v2_linux.go
++++ b/third_party/go-zx279133-sec/npu_tun_v2_linux.go
+@@ -10,13 +10,13 @@ import (
+ 	"unsafe"
+ )
+ 
+-// NPUCtlDirectConn holds a reusable /dev/zx279133-ctl descriptor for zero-fork
++// NPUCtlDirectConn holds a reusable /dev/nnp descriptor for zero-fork
+ // ZTE_NPU_TUN_V2_OP_DIRECT_BATCH ioctl submissions.
+ type NPUCtlDirectConn struct {
+ 	fd int
+ }
+ 
+-// OpenNPUCtlDirect opens /dev/zx279133-ctl for binary 0x0e DIRECT_BATCH operations.
++// OpenNPUCtlDirect opens /dev/nnp for binary 0x0e DIRECT_BATCH operations.
+ func OpenNPUCtlDirect() (*NPUCtlDirectConn, error) {
+ 	fd, err := syscall.Open(NPUCtlDevPath, syscall.O_RDWR|syscall.O_CLOEXEC, 0)
+ 	if err != nil {
+@@ -25,7 +25,7 @@ func OpenNPUCtlDirect() (*NPUCtlDirectConn, error) {
+ 	return &NPUCtlDirectConn{fd: fd}, nil
+ }
+ 
+-// Close closes the underlying /dev/zx279133-ctl descriptor.
++// Close closes the underlying /dev/nnp descriptor.
+ func (c *NPUCtlDirectConn) Close() error {
+ 	if c == nil || c.fd < 0 {
+ 		return nil

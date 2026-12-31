@@ -1,0 +1,22 @@
+[package]
+name = "zwrt-build"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+
+[workspace]
+
+[dependencies.anyhow]
+version = "1"
+[dependencies.serde]
+version = "1"
+features = ["derive"]
+[dependencies.serde_json]
+version = "1"
+[dependencies.sha2]
+version = "0.10"
+[dependencies.toml]
+version = "0.9"
+[dev-dependencies]
+tempfile = "3"

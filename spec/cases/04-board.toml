@@ -1,0 +1,4 @@
+bin.name = "zwrt-build"
+args = ["build","full","--device","zte_g7615av5_nowifi"]
+status.code = 2
+fs.sandbox = true

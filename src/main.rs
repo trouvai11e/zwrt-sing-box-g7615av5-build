@@ -1,0 +1,186 @@
+#![forbid(unsafe_code)]
+#![deny(unused_must_use)]
+
+mod build;
+mod firmware;
+mod image;
+mod sing_box;
+mod verify;
+use anyhow::{Context, Result, bail, ensure};
+use serde::{Deserialize, Serialize};
+use std::{
+    env, fmt, fs,
+    path::PathBuf,
+    process::{Command, ExitCode},
+};
+
+const USAGE: &str =
+    "usage: zwrt-build build sing-box | build full [--core-from DIR] | verify <sing-box|full> DIR";
+const BOARD: &str = "zte_g7615av5";
+const CORE: &str = "sing-box-linux-arm64-zxsec.gz";
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "kebab-case")]
+enum Mode {
+    SingBox,
+    Full,
+}
+impl fmt::Display for Mode {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::SingBox => "sing-box",
+            Self::Full => "full",
+        })
+    }
+}
+#[derive(Debug, Clone, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct Source {
+    repo: String,
+    commit: String,
+}
+#[derive(Debug, Clone, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct Tool {
+    version: String,
+    sha256: String,
+}
+#[derive(Debug, Clone, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct Versions {
+    sing_box: Source,
+    zwrt: Source,
+    dashboard: Source,
+    go: Tool,
+    zig: Tool,
+}
+
+fn hex(s: &str, n: usize) -> bool {
+    s.len() == n
+        && s.bytes()
+            .all(|b| b.is_ascii_digit() || matches!(b, b'a'..=b'f'))
+}
+impl Versions {
+    fn read() -> Result<Self> {
+        let s = fs::read_to_string("versions.toml").context("missing versions.toml")?;
+        let v: Self = toml::from_str(&s).context("invalid versions.toml")?;
+        for (name, repo, src) in [
+            ("sing_box", "SagerNet/sing-box", &v.sing_box),
+            ("zwrt", "fxfall/ZWRT", &v.zwrt),
+            ("dashboard", "SagerNet/sing-box-dashboard", &v.dashboard),
+        ] {
+            ensure!(hex(&src.commit, 40), "invalid {name}.commit");
+            ensure!(
+                src.repo == format!("https://github.com/{repo}.git"),
+                "invalid {name}.repo"
+            );
+        }
+        for tool in [&v.go, &v.zig] {
+            ensure!(
+                hex(&tool.sha256, 64)
+                    && tool.version.split('.').count() == 3
+                    && tool.version.split('.').all(|s| s.parse::<u16>().is_ok()),
+                "invalid toolchain"
+            );
+        }
+        Ok(v)
+    }
+}
+
+struct Commit(String);
+impl Commit {
+    fn current() -> Result<Self> {
+        let git = Command::new("git")
+            .args(["rev-parse", "--verify", "HEAD"])
+            .output()
+            .ok()
+            .filter(|s| s.status.success())
+            .map(|s| String::from_utf8_lossy(&s.stdout).trim().to_owned());
+        let sha = env::var("GITHUB_SHA").ok();
+        if let (Some(g), Some(s)) = (&git, &sha) {
+            ensure!(g == s, "commit mismatch")
+        }
+        let id = sha.or(git).context("missing build commit")?;
+        ensure!(hex(&id, 40), "invalid build commit");
+        Ok(Self(id))
+    }
+}
+
+#[derive(Debug, PartialEq)]
+enum Action {
+    Help,
+    Build(Mode, Option<PathBuf>),
+    Verify(Mode, PathBuf),
+}
+fn parse(args: &[&str]) -> Option<Action> {
+    use Action::*;
+    use Mode::*;
+    Some(match args {
+        ["--help"] => Help,
+        ["build", "sing-box"] => Build(SingBox, None),
+        ["build", "full"] => Build(Full, None),
+        ["build", "full", "--core-from", dir] if valid_arg(dir) => Build(Full, Some(dir.into())),
+        ["verify", "sing-box", dir] if valid_arg(dir) => Verify(SingBox, dir.into()),
+        ["verify", "full", dir] if valid_arg(dir) => Verify(Full, dir.into()),
+        _ => return None,
+    })
+}
+fn valid_arg(s: &str) -> bool {
+    !s.is_empty() && !s.starts_with('-')
+}
+fn run(action: Action) -> Result<()> {
+    match action {
+        Action::Help => println!("{USAGE}"),
+        Action::Verify(mode, path) => {
+            verify::check(&path, mode, &Commit::current()?)?;
+            println!("verified {mode} {}", path.join("SHA256SUMS").display());
+        }
+        Action::Build(mode, from) => {
+            let v = Versions::read()?;
+            if from.as_ref().is_some_and(|d| !d.is_dir()) {
+                bail!("missing core directory")
+            }
+            let id = Commit::current()?;
+            let result = build::run(mode, from.as_deref(), &v, &id)?;
+            println!("{}", result.display());
+        }
+    }
+    Ok(())
+}
+fn main() -> ExitCode {
+    let args: Vec<_> = env::args().skip(1).collect();
+    let Some(a) = parse(&args.iter().map(String::as_str).collect::<Vec<_>>()) else {
+        eprintln!("{USAGE}");
+        return ExitCode::from(2);
+    };
+    match run(a) {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(err) => {
+            eprintln!("error: {err}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn modes() {
+        assert_eq!(
+            parse(&["build", "full"]),
+            Some(Action::Build(Mode::Full, None))
+        );
+        assert_eq!(
+            parse(&["build", "full", "--core-from", "测试 路径"]),
+            Some(Action::Build(Mode::Full, Some("测试 路径".into())))
+        );
+        assert!(parse(&["build", "sing-box", "--skip-verify"]).is_none());
+    }
+    #[test]
+    fn locked_ids() {
+        assert!(!hex("main", 40));
+        assert!(!hex(&"f".repeat(39), 40));
+        assert!(!hex(&"G".repeat(40), 40));
+    }
+}

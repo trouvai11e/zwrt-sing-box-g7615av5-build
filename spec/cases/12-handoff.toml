@@ -1,0 +1,4 @@
+bin.name = "zwrt-build"
+args = ["build","full","--core-from","absent"]
+status.code = 1
+fs.sandbox = true

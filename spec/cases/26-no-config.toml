@@ -1,0 +1,5 @@
+bin.name = "zwrt-build"
+args = ["verify","full","out"]
+status.code = 1
+fs.sandbox = true
+env.add.GITHUB_SHA = "1111111111111111111111111111111111111111"

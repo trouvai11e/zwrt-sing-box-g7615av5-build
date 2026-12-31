@@ -1,0 +1,109 @@
+{
+  "schema": "rust-anything/spec-approved@1",
+  "cases": {
+    "01-help": {
+      "hash": "30844cc0ee57fa8215d145defc1e9e208f24ec68c62d2b54f30e6d29f68d266d",
+      "at": "2026-12-31T14:17:11Z"
+    },
+    "02-empty": {
+      "hash": "1f23f0c4fb9d81e8657e78f98121bfe645fd591c484f19a10cb59215663e45f7",
+      "at": "2026-12-31T14:17:11Z"
+    },
+    "03-mode": {
+      "hash": "216fcd7c0748f76a0de3c970aff478e81ce23f8b9fbdc52d81544d3a3737c1b7",
+      "at": "2026-12-31T14:17:11Z"
+    },
+    "04-board": {
+      "hash": "72a8e9a017e9d3f8efc589f03b1bcfbc1f7a87dd9fee3cd141b1450f2da8abda",
+      "at": "2026-12-31T14:17:11Z"
+    },
+    "05-skip": {
+      "hash": "822ada3800a5fc179cad03548b1292337799f01700e688a58395d3e97a9a7743",
+      "at": "2026-12-31T14:17:11Z"
+    },
+    "06-core-flag": {
+      "hash": "f1439f417033b9efe9b5e288786a3f820dac219fcb7b0e74379e2c9c419d00c1",
+      "at": "2026-12-31T14:17:11Z"
+    },
+    "07-no-dir": {
+      "hash": "9821a5d37c5c706397f97565acce5255e48ed2dfda296d0fe61b81935fa2d6f4",
+      "at": "2026-12-31T14:17:11Z"
+    },
+    "08-stdin": {
+      "hash": "15d95c0bcd5e72fd6d780289403fc1e6e1db3db67e4cdd746dd90b0540bc7267",
+      "at": "2026-12-31T14:17:11Z"
+    },
+    "09-missing": {
+      "hash": "83c9c386b8ab47173c80a4567bd4548b616c43c07f501fe7bfc3889f808fdfb3",
+      "at": "2026-12-31T14:17:11Z"
+    },
+    "10-bad-toml": {
+      "hash": "b7b766e993be5411bc6f17ae55737a58c4cbe6f9cfa5d190d63b7fbe6f90b2de",
+      "at": "2026-12-31T14:17:11Z"
+    },
+    "11-unpinned": {
+      "hash": "2f0b1c4c2ccb59caca54b63723daace676c0d8a76a84020d50ad191081b54860",
+      "at": "2026-12-31T14:17:11Z"
+    },
+    "12-handoff": {
+      "hash": "402f7f7c7c750fca9cdd61309755916074b11b13ce5ea30e98418e4f6e86e08c",
+      "at": "2026-12-31T14:17:11Z"
+    },
+    "13-core": {
+      "hash": "57d47121f8f5008c1d435784c0e2385965fd5f4e17ab3f2d8b42415ba045067e",
+      "at": "2026-12-31T14:17:11Z"
+    },
+    "14-full": {
+      "hash": "2469f6aad139535c5c4a9579f353b298eee07372db7ec65bd3e57304b272472d",
+      "at": "2026-12-31T14:17:11Z"
+    },
+    "15-unicode": {
+      "hash": "093d66536f25fffc5a3bc9721f673ebd101c2a201460ecd0158ede2992a1fbc9",
+      "at": "2026-12-31T14:17:11Z"
+    },
+    "16-mode-mismatch": {
+      "hash": "fb544ac1338f1f22b0001ffd779ae77721c937ece341bf5501c0d818d4328fe6",
+      "at": "2026-12-31T14:17:11Z"
+    },
+    "17-commit": {
+      "hash": "f8ff88e0879ddc02544804f26a5656246c7ee9acde4c5ac5aab7ddb7b7c68630",
+      "at": "2026-12-31T14:17:11Z"
+    },
+    "18-wrong-board": {
+      "hash": "23dfefdb0e28ce7fe186044c1cc1927129ad3a276b2d368ab3e5a82b2df3602c",
+      "at": "2026-12-31T14:17:11Z"
+    },
+    "19-no-rescue": {
+      "hash": "0fe444fd67ef08462e8fbe7e9cf5849f6e0e15e3f5c7c02e0a87c56600dc0496",
+      "at": "2026-12-31T14:17:11Z"
+    },
+    "20-empty-image": {
+      "hash": "e5a98b29359003400090b34f5e49785b421cf3f7a41c5c3d0334eb2a0172ec32",
+      "at": "2026-12-31T14:17:11Z"
+    },
+    "21-hash": {
+      "hash": "6f52ceaa0fa7500a70283b4c58da84a0f0b5cd102c3a9a0d86bb176b4d231348",
+      "at": "2026-12-31T14:17:11Z"
+    },
+    "22-extra": {
+      "hash": "e5a302f20a5a4beeac8698b0da82c4ed3e60a768032064734a75cf2deed54da9",
+      "at": "2026-12-31T14:17:11Z"
+    },
+    "23-checksums": {
+      "hash": "8d511324e53cc23c97604e1ae961246b21ce3d4b7f435de0538bf1332800a63d",
+      "at": "2026-12-31T14:17:11Z"
+    },
+    "24-path": {
+      "hash": "a1f447a814c5ce36e0f388c43092b1632f31c78fa2cd0143f0206981957820e8",
+      "at": "2026-12-31T14:17:11Z"
+    },
+    "25-oversize": {
+      "hash": "70ac80b3631f19bc675832499f8eea282900b0da3e4b66a53d7d7a376c21fec2",
+      "at": "2026-12-31T14:17:11Z"
+    },
+    "26-no-config": {
+      "hash": "d440031b2feab8baec0a71f78fd2f11771af23553d29313b5fa70da920761fc2",
+      "at": "2026-12-31T14:17:11Z"
+    }
+  }
+}

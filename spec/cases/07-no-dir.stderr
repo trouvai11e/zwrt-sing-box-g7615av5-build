@@ -1,0 +1,1 @@
+usage: zwrt-build build sing-box | build full [--core-from DIR] | verify <sing-box|full> DIR
