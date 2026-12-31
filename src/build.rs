@@ -26,6 +26,18 @@ pub(crate) fn output(cmd: &mut Command, stage: &str) -> Result<String> {
     ensure!(out.status.success(), "{stage}: {}", out.status);
     Ok(String::from_utf8(out.stdout)?.trim().to_owned())
 }
+// Only the idempotent fetch is retried. Revision and patch checks always fail closed.
+fn retry_fetch(mut fetch: impl FnMut() -> Result<()>, mut wait: impl FnMut(u64)) -> Result<()> {
+    for delay in [2, 5] {
+        match fetch() {
+            Ok(()) => return Ok(()),
+            Err(error) => eprintln!("{error}, retrying in {delay}s"),
+        }
+        wait(delay);
+    }
+    fetch()
+}
+
 pub(crate) fn get(src: &Source, dir: &Path, patches: Option<&str>) -> Result<()> {
     fs::create_dir(dir)?;
     let git = || {
@@ -34,9 +46,14 @@ pub(crate) fn get(src: &Source, dir: &Path, patches: Option<&str>) -> Result<()>
         c
     };
     execute(git().args(["init", "-q"]), "git init")?;
-    execute(
-        git().args(["fetch", "--no-tags", "--depth=1", &src.repo, &src.commit]),
-        "fetch locked source",
+    retry_fetch(
+        || {
+            execute(
+                git().args(["fetch", "--no-tags", "--depth=1", &src.repo, &src.commit]),
+                "fetch locked source",
+            )
+        },
+        |seconds| std::thread::sleep(std::time::Duration::from_secs(seconds)),
     )?;
     execute(
         git().args(["checkout", "--detach", "-q", &src.commit]),
@@ -154,6 +171,32 @@ pub(crate) fn run(mode: Mode, from: Option<&Path>, v: &Versions, id: &Commit) ->
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn fetch_recovers_and_stops_after_three_attempts() {
+        let mut attempts = 0;
+        let mut pauses = Vec::new();
+        retry_fetch(
+            || {
+                attempts += 1;
+                ensure!(attempts > 1, "connection lost");
+                Ok(())
+            },
+            |s| pauses.push(s),
+        )
+        .unwrap();
+        assert_eq!(attempts, 2);
+        assert_eq!(pauses, [2]);
+        attempts = 0;
+        let result = retry_fetch(
+            || {
+                attempts += 1;
+                bail!("unavailable")
+            },
+            |_| {},
+        );
+        assert!(result.is_err());
+        assert_eq!(attempts, 3);
+    }
     #[test]
     fn failed_commands() {
         assert!(execute(&mut Command::new("false"), "step").is_err());

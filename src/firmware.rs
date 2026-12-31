@@ -116,6 +116,8 @@ fn config(tree: &Path, normal: bool) -> Result<()> {
     Ok(())
 }
 pub(crate) fn prepare(tmp: &Path, core: &VerifiedCore, v: &Versions) -> Result<Images> {
+    let ui = tmp.join("dashboard");
+    get(&v.dashboard, &ui, None)?;
     let tree = tmp.join("zwrt");
     get(&v.zwrt, &tree, None)?;
     let dl = env::current_dir()?.join("tmp/dl");
@@ -182,8 +184,6 @@ pub(crate) fn prepare(tmp: &Path, core: &VerifiedCore, v: &Versions) -> Result<I
             name,
         )?;
     }
-    let ui = tmp.join("dashboard");
-    get(&v.dashboard, &ui, None)?;
     execute(
         Command::new("sh")
             .arg("tests/dashboard.sh")
