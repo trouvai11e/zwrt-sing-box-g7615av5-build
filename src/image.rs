@@ -144,11 +144,19 @@ pub(crate) fn upgrade(
     );
     fit(&parts[0], tmp, false)?;
     let root = tmp.join("rootfs");
+    console(&output(
+        Command::new("unsquashfs")
+            .env("LC_ALL", "C")
+            .arg("-ll")
+            .arg(&parts[1]),
+        "console manifest",
+    )?)?;
     execute(
         Command::new("unsquashfs")
-            .args(["-no-progress", "-no-xattrs", "-d"])
+            .args(["-no-progress", "-no-xattrs", "-excludes", "-d"])
             .arg(&root)
-            .arg(&parts[1]),
+            .arg(&parts[1])
+            .arg("dev/console"),
         "SquashFS",
     )?;
     let real = "/usr/libexec/sing-box-zxsec/sing-box";
@@ -197,6 +205,10 @@ pub(crate) fn upgrade(
         "native service disabled"
     );
     ensure!(
+        !root.join("etc/rc.d/S95prism").is_symlink(),
+        "Prism autostart enabled"
+    );
+    ensure!(
         verify::digest(&ui.join("index.html"))?
             == verify::digest(&root.join("usr/share/sing-box-dashboard/index.html"))?,
         "dashboard mismatch"
@@ -215,4 +227,40 @@ pub(crate) fn upgrade(
         "firmware license"
     );
     Ok(())
+}
+// The manifest proves the console is a 5:1 character device. A non-root runner
+// must not create device nodes. Other extraction failures remain fatal.
+fn console(list: &str) -> Result<()> {
+    let entries: Vec<_> = list
+        .lines()
+        .filter(|line| line.starts_with(['c', 'b']))
+        .collect();
+    ensure!(entries.len() == 1, "unexpected device list in SquashFS");
+    let cols: Vec<_> = entries[0].split_whitespace().collect();
+    ensure!(
+        cols.len() >= 7
+            && cols[0].starts_with('c')
+            && cols[2] == "5,"
+            && cols[3] == "1"
+            && cols.last() == Some(&"squashfs-root/dev/console"),
+        "invalid console device"
+    );
+    Ok(())
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn device_list() {
+        let valid = "crw------- root/root 5,  1 2026-12-31 13:35 squashfs-root/dev/console";
+        assert!(console(valid).is_ok());
+        for bad in [
+            String::new(),
+            valid.replace("5,", "8,"),
+            valid.replace("console", "tty"),
+            format!("{valid}\n{valid}"),
+        ] {
+            assert!(console(&bad).is_err());
+        }
+    }
 }

@@ -529,3 +529,16 @@ index 46d857f..e364a68 100755
  if (ctrl_secret != '')
  	clash_api_obj.secret = ctrl_secret;
  exp_obj.clash_api = clash_api_obj;
+diff --git a/package/Makefile b/package/Makefile
+index 2f57b82..70e0c59 100644
+--- a/package/Makefile
++++ b/package/Makefile
+@@ -123,7 +123,7 @@ endif
+ 
+ 	$(CP) $(TARGET_DIR) $(TARGET_DIR_ORIG)
+ 
+-	$(call prepare_rootfs,$(TARGET_DIR),$(TOPDIR)/files)
++	$(call prepare_rootfs,$(TARGET_DIR),$(TOPDIR)/files,prism)
+ 
+ $(curdir)/index: FORCE
+ 	@echo Generating package index...
