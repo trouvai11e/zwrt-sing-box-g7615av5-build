@@ -1,12 +1,12 @@
 diff --git a/adapter/inbound.go b/adapter/inbound.go
-index eb17b17dcb17eb65454afb411bd02772f476a165..b0850d1b2e32274cc206298d92d64120893662b7 100644
+index eb17b17dcb17eb65454afb411bd02772f476a165..bfa42b1ce376566192779d585fada9d7e448fcf8 100644
 --- a/adapter/inbound.go
 +++ b/adapter/inbound.go
 @@ -103,6 +103,7 @@ type InboundContext struct {
  	QueryDNSSEC                         bool
  	FakeIP                              bool
  	PreMatch                            bool
-+	NonDestinationRuleSet               bool
++	NonDestinationIPCondition           bool
  
  	// rule cache
  
@@ -8598,10 +8598,10 @@ index 0000000000000000000000000000000000000000..4f5c6aedb7283bf7e655d729cb2656c4
 +}
 diff --git a/route/rule/destination_scope.go b/route/rule/destination_scope.go
 new file mode 100644
-index 0000000000000000000000000000000000000000..5e1468b8d08d3702acabadfb1dbb0e635ea2a814
+index 0000000000000000000000000000000000000000..8951a2b62679a6b630e1078463f35f32f98b6b01
 --- /dev/null
 +++ b/route/rule/destination_scope.go
-@@ -0,0 +1,39 @@
+@@ -0,0 +1,48 @@
 +// SPDX-License-Identifier: GPL-3.0-or-later
 +package rule
 +
@@ -8610,29 +8610,38 @@ index 0000000000000000000000000000000000000000..5e1468b8d08d3702acabadfb1dbb0e63
 +	"github.com/sagernet/sing/common"
 +)
 +
-+// IsDestinationScoped requires every condition to depend on the destination.
-+// The match carries the scope of the snapshot it used, even after a rule set reload.
-+func IsDestinationScoped(metadata *adapter.InboundContext, matched adapter.Rule) bool {
-+	return !metadata.NonDestinationRuleSet && destinationOnly(matched)
++// Even a miss can select another outbound for the same IP on a different flow.
++// Keep this flag across ResetRuleCache, including inside logical rules.
++func (r *DefaultRule) Match(metadata *adapter.InboundContext) bool {
++	if len(r.allItems) > 0 && !r.destinationIPOnly() {
++		metadata.NonDestinationIPCondition = true
++	}
++	return r.abstractDefaultRule.Match(metadata)
 +}
 +
-+func destinationOnly(raw adapter.HeadlessRule) bool {
++// IsDestinationScoped requires the entire route decision to depend only on the
++// destination IP. Rule sets record the scope of the snapshot used during Match.
++func IsDestinationScoped(metadata *adapter.InboundContext, matched adapter.Rule) bool {
++	return !metadata.NonDestinationIPCondition && destinationIPOnly(matched)
++}
++
++func destinationIPOnly(raw adapter.HeadlessRule) bool {
 +	switch r := raw.(type) {
 +	case *DefaultRule:
-+		return r.destinationOnly()
++		return r.destinationIPOnly()
 +	case *LogicalRule:
-+		return !r.invert && len(r.rules) > 0 && common.All(r.rules, destinationOnly)
++		return !r.invert && len(r.rules) > 0 && common.All(r.rules, destinationIPOnly)
 +	case *DefaultHeadlessRule:
-+		return r.destinationOnly()
++		return r.destinationIPOnly()
 +	case *LogicalHeadlessRule:
-+		return !r.invert && len(r.rules) > 0 && common.All(r.rules, destinationOnly)
++		return !r.invert && len(r.rules) > 0 && common.All(r.rules, destinationIPOnly)
 +	default:
 +		return false
 +	}
 +}
 +
-+func (r *abstractDefaultRule) destinationOnly() bool {
-+	n := len(r.destinationAddressItems) + len(r.destinationIPCIDRItems)
++func (r *abstractDefaultRule) destinationIPOnly() bool {
++	n := len(r.destinationIPCIDRItems)
 +	if set := r.ruleSetItem; set != nil {
 +		if set.ipCidrMatchSource || len(set.setList) == 0 {
 +			return false
@@ -8642,15 +8651,15 @@ index 0000000000000000000000000000000000000000..5e1468b8d08d3702acabadfb1dbb0e63
 +	return !r.invert && n > 0 && n == len(r.allItems)
 +}
 diff --git a/route/rule/rule_item_rule_set.go b/route/rule/rule_item_rule_set.go
-index 7b6198b1577100eb226b1d202fe1b3ff0d8bd8c3..fbd20903ff534377ec6f2a9d26b4fb5dba8f406e 100644
+index 7b6198b1577100eb226b1d202fe1b3ff0d8bd8c3..70d80820722c6730a7751bb19f936dab4671e880 100644
 --- a/route/rule/rule_item_rule_set.go
 +++ b/route/rule/rule_item_rule_set.go
 @@ -83,6 +83,9 @@ func (r *RuleSetItem) matchWithOuterGroups(metadata *adapter.InboundContext, out
  		var rule adapter.HeadlessRule = ruleSet
  		if provider, isProvider := ruleSet.(ruleSetContentProvider); isProvider {
  			content := provider.loadContent()
-+			if r.ipCidrMatchSource || !content.destinationOnly {
-+				metadata.NonDestinationRuleSet = true
++			if r.ipCidrMatchSource || !content.destinationIPOnly {
++				metadata.NonDestinationIPCondition = true
 +			}
  			branch := content.mergeableRule()
  			if branch != nil {
@@ -8660,7 +8669,7 @@ index 7b6198b1577100eb226b1d202fe1b3ff0d8bd8c3..fbd20903ff534377ec6f2a9d26b4fb5d
  			}
  			rule = content
 +		} else {
-+			metadata.NonDestinationRuleSet = true
++			metadata.NonDestinationIPCondition = true
  		}
  		if outerDone && rule.Match(metadata) {
  			if metadata.DeferredIPCIDRMatchGroups == 0 {
@@ -8670,16 +8679,16 @@ index 7b6198b1577100eb226b1d202fe1b3ff0d8bd8c3..fbd20903ff534377ec6f2a9d26b4fb5d
  type ruleSetContent struct {
 -	rules    []adapter.HeadlessRule
 -	metadata adapter.RuleSetMetadata
-+	rules           []adapter.HeadlessRule
-+	metadata        adapter.RuleSetMetadata
-+	destinationOnly bool
++	rules             []adapter.HeadlessRule
++	metadata          adapter.RuleSetMetadata
++	destinationIPOnly bool
 +}
 +
 +func newRuleSetContent(rules []adapter.HeadlessRule, metadata adapter.RuleSetMetadata) *ruleSetContent {
 +	return &ruleSetContent{
-+		rules:           rules,
-+		metadata:        metadata,
-+		destinationOnly: len(rules) > 0 && common.All(rules, destinationOnly),
++		rules:             rules,
++		metadata:          metadata,
++		destinationIPOnly: len(rules) > 0 && common.All(rules, destinationIPOnly),
 +	}
  }
  
@@ -14050,10 +14059,10 @@ index 0000000000000000000000000000000000000000..4eb531d8dfdd904bdb9296961a7d0113
 +}
 diff --git a/third_party/go-zx279133-sec/ss_arena_linux.go b/third_party/go-zx279133-sec/ss_arena_linux.go
 new file mode 100644
-index 0000000000000000000000000000000000000000..61c74e6d5229a1a4df37b80710bdcadf4516c7d9
+index 0000000000000000000000000000000000000000..58e1d929b12c7f727f506f488c70ba0035b03a97
 --- /dev/null
 +++ b/third_party/go-zx279133-sec/ss_arena_linux.go
-@@ -0,0 +1,353 @@
+@@ -0,0 +1,361 @@
 +//go:build linux
 +
 +// SPDX-License-Identifier: MIT
@@ -14147,10 +14156,18 @@ index 0000000000000000000000000000000000000000..61c74e6d5229a1a4df37b80710bdcadf
 +// slot immediately before performing a blocking dst.Write.
 +func (w *SSArenaWriter) writeFramesFromArena(dst io.Writer, dstRaw syscall.RawConn, frames [][]byte, release func()) error {
 +	if dstRaw == nil {
++		w.overflow = w.overflow[:0]
 +		for _, f := range frames {
-+			if _, err := dst.Write(f); err != nil {
++			w.overflow = append(w.overflow, f...)
++		}
++		release()
++		pending := w.overflow
++		for _, f := range frames {
++			size := len(f)
++			if _, err := dst.Write(pending[:size:size]); err != nil {
 +				return err
 +			}
++			pending = pending[size:]
 +		}
 +		return nil
 +	}

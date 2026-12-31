@@ -46,6 +46,13 @@ function loadsample(n,    s, i, key, v) {
     enabled[n] = field("enabled")
     disabled[n] = field("disabled_by_env")
     mem[n] = field("gomemlimit_mib")
+    submitted[n] = (doc ~ /"npu_elements_submitted":/)
+    if (n == 2 && submitted[1] != submitted[2]) {
+        print "NNP 统计口径发生变化，请使用同一格式的快照"; exit 2
+    }
+    keys=split("ktls_tx_upgraded ktls_rx_upgraded ktls_fallback_pd1 elements_synced",names," ")
+    if (submitted[n]) names[++keys]="npu_elements_submitted"
+    names[++keys]="npu_elements_synced"
     for (i = 1; i <= keys; i++) {
         key = names[i]
         v = field(key)
@@ -59,7 +66,7 @@ function loadsample(n,    s, i, key, v) {
     }
     if (!num[n]) { print "缺少硬件计数"; exit 2 }
 }
-BEGIN { sample=1; keys=split("ktls_tx_upgraded ktls_rx_upgraded ktls_fallback_pd1 elements_synced npu_elements_submitted npu_elements_synced",names," ") }
+BEGIN { sample=1 }
 /^---$/ { sample++; next }
 { json[sample] = json[sample] $0 }
 END {
@@ -76,6 +83,7 @@ END {
     if (enabled[2]!="true") print "SEC 未启用，disabled_by_env=" disabled[2]
     else if (!delta) print "SEC 已启用，本次未观察到硬件操作增长"
     else printf "SEC 硬件操作增加 %.0f 次\n", delta
+    if (!submitted[2]) print "旧版 NNP 计数未区分提交与安装"
     for (i=1;i<=keys;i++) printf "%s +%.0f\n",names[i],counts[2,names[i]]-counts[1,names[i]]
     print "Go 内存软目标 " mem[2] " MiB"
 }'
