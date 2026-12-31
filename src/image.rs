@@ -6,6 +6,39 @@ use crate::{
 use std::{os::unix::fs::PermissionsExt, path::Path, process::Stdio};
 const MIB: u64 = 1024 * 1024;
 fn fit(f: &Path, tmp: &Path, rescue: bool) -> Result<()> {
+    let property = |node: &str, key: &str| {
+        output(
+            Command::new("fdtget")
+                .args(["-t", "s"])
+                .arg(f)
+                .args([node, key]),
+            &format!("FIT {node}/{key}"),
+        )
+    };
+    let default = property("/configurations", "default")?;
+    let configs = output(
+        Command::new("fdtget")
+            .arg("-l")
+            .arg(f)
+            .arg("/configurations"),
+        "FIT configurations",
+    )?;
+    ensure!(
+        configs.lines().any(|s| s == default),
+        "missing default FIT configuration"
+    );
+    let config = format!("/configurations/{default}");
+    let linux = property(&config, "kernel")?;
+    let dtb = property(&config, "fdt")?;
+    let props = output(
+        Command::new("fdtget").arg("-p").arg(f).arg(&config),
+        "FIT configuration properties",
+    )?;
+    ensure!(
+        props.lines().any(|s| s == "ramdisk") == rescue,
+        "wrong FIT ramdisk selection"
+    );
+    let initrd = rescue.then(|| property(&config, "ramdisk")).transpose()?;
     let list = output(
         Command::new("fdtget").arg("-l").arg(f).arg("/images"),
         "FIT nodes",
@@ -14,13 +47,7 @@ fn fit(f: &Path, tmp: &Path, rescue: bool) -> Result<()> {
     let mut board = false;
     let mut kernel = false;
     for (index, name) in list.lines().enumerate() {
-        let kind = output(
-            Command::new("fdtget")
-                .arg(f)
-                .arg(format!("/images/{name}"))
-                .arg("type"),
-            "FIT type",
-        )?;
+        let kind = property(&format!("/images/{name}"), "type")?;
         let path = tmp.join(format!("fit-{rescue}-{index}"));
         execute(
             Command::new("dumpimage")
@@ -40,10 +67,10 @@ fn fit(f: &Path, tmp: &Path, rescue: bool) -> Result<()> {
                     compatible.split_whitespace().any(|s| s == "zte,g7615av5"),
                     "wrong device tree"
                 );
-                board = true;
+                board |= name == dtb;
             }
-            "kernel" | "kernel_noload" => kernel = true,
-            "ramdisk" => ram = Some(path),
+            "kernel" | "kernel_noload" => kernel |= name == linux,
+            "ramdisk" if initrd.as_deref() == Some(name) => ram = Some(path),
             _ => bail!("unexpected FIT image: {kind}"),
         }
     }

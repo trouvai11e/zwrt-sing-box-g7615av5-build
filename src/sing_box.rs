@@ -31,30 +31,10 @@ pub(crate) fn prepare(
     from: Option<&Path>,
     v: &Versions,
     id: &Commit,
-    path: &Path,
 ) -> Result<VerifiedCore> {
     let src = tmp.join("sing-box");
     let bin = tmp.join("sing-box-zxsec");
     let gz = out.join(CORE);
-    let go = || {
-        let mut cmd = Command::new("go");
-        cmd.env("PATH", path)
-            .env("GOTOOLCHAIN", "local")
-            .env("GOENV", "off")
-            .env("GOWORK", "off")
-            .env("GOFLAGS", "");
-        cmd
-    };
-    let mut zig = Command::new("zig");
-    zig.env("PATH", path);
-    ensure!(
-        output(go().arg("version"), "go version")?.contains(&format!("go{} ", v.go.version))
-            && output(zig.arg("version"), "zig version")? == v.zig.version,
-        "toolchain version mismatch"
-    );
-    let version = format!("1.14.12-zxsec-{}", &id.0[..12]);
-    let tags = include_str!("../configs/tags").trim();
-    let elf = tmp.join("unpacked");
     if let Some(dir) = from {
         verify::check(dir, Mode::SingBox, id)?;
         let metadata: serde_json::Value =
@@ -69,7 +49,28 @@ pub(crate) fn prepare(
             metadata["elf_sha256"] == verify::digest(&bin)?,
             "uncompressed core mismatch"
         );
-    } else {
+    }
+    let path = build::setup_tools(v, tmp)?;
+    let go = || {
+        let mut cmd = Command::new("go");
+        cmd.env("PATH", &path)
+            .env("GOTOOLCHAIN", "local")
+            .env("GOENV", "off")
+            .env("GOWORK", "off")
+            .env("GOFLAGS", "");
+        cmd
+    };
+    let mut zig = Command::new("zig");
+    zig.env("PATH", &path);
+    ensure!(
+        output(go().arg("version"), "go version")?.contains(&format!("go{} ", v.go.version))
+            && output(zig.arg("version"), "zig version")? == v.zig.version,
+        "toolchain version mismatch"
+    );
+    let version = format!("1.14.12-zxsec-{}", &id.0[..12]);
+    let tags = include_str!("../configs/tags").trim();
+    let elf = tmp.join("unpacked");
+    if from.is_none() {
         get(&v.sing_box, &src, Some("patches/sing-box"))?;
         ensure!(
             format!(

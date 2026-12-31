@@ -24,7 +24,11 @@ pub(crate) fn output(cmd: &mut Command, stage: &str) -> Result<String> {
         .output()
         .with_context(|| format!("{stage}: failed to start"))?;
     ensure!(out.status.success(), "{stage}: {}", out.status);
-    Ok(String::from_utf8(out.stdout)?.trim().to_owned())
+    let mut value = String::from_utf8(out.stdout)?;
+    if value.ends_with('\n') {
+        value.pop();
+    }
+    Ok(value)
 }
 // Only the idempotent fetch is retried. Revision and patch checks always fail closed.
 fn retry_fetch(mut fetch: impl FnMut() -> Result<()>, mut wait: impl FnMut(u64)) -> Result<()> {
@@ -84,7 +88,7 @@ pub(crate) fn get(src: &Source, dir: &Path, patches: Option<&str>) -> Result<()>
     Ok(())
 }
 
-fn setup_tools(v: &Versions, tmp: &Path) -> Result<PathBuf> {
+pub(crate) fn setup_tools(v: &Versions, tmp: &Path) -> Result<PathBuf> {
     let go = format!("go{}.linux-amd64.tar.gz", v.go.version);
     let zig = format!("zig-x86_64-linux-{}", v.zig.version);
     let dest = tmp.join("tools");
@@ -149,8 +153,7 @@ pub(crate) fn run(mode: Mode, from: Option<&Path>, v: &Versions, id: &Commit) ->
     fs::create_dir(&tmp)?;
     let stage = tmp.join("out");
     fs::create_dir(&stage)?;
-    let path = setup_tools(v, &tmp)?;
-    let core = sing_box::prepare(&tmp, &stage, from, v, id, &path)?;
+    let core = sing_box::prepare(&tmp, &stage, from, v, id)?;
     let mut info = json!({"schema":1,"mode":mode,"commit":id.0,"target":BOARD,"versions":v,
  "elf_sha256":core.sha(),"tests":["go","static-arm64","qemu","proxy","gzip"]});
     if mode == Mode::Full {
