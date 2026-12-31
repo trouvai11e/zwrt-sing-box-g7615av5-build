@@ -1,3 +1,15 @@
+diff --git a/adapter/inbound.go b/adapter/inbound.go
+index eb17b17dcb17eb65454afb411bd02772f476a165..b0850d1b2e32274cc206298d92d64120893662b7 100644
+--- a/adapter/inbound.go
++++ b/adapter/inbound.go
+@@ -103,6 +103,7 @@ type InboundContext struct {
+ 	QueryDNSSEC                         bool
+ 	FakeIP                              bool
+ 	PreMatch                            bool
++	NonDestinationRuleSet               bool
+ 
+ 	// rule cache
+ 
 diff --git a/box.go b/box.go
 index 91cfa7db88759a8507e27c04b7f042e287c2ea9c..f84fd2fe17d4cd1aa5d308577f78da5ac0acf96d 100644
 --- a/box.go
@@ -2537,10 +2549,10 @@ index 0000000000000000000000000000000000000000..13b4e62aaee6ef4391b07ad1cc599f53
 +}
 diff --git a/common/zxsec/direct_offload.go b/common/zxsec/direct_offload.go
 new file mode 100644
-index 0000000000000000000000000000000000000000..dae6435b2a210fb0c433cfc5589d4065d94b073d
+index 0000000000000000000000000000000000000000..b465f70fbc02641a24124e1e0d68faabc8ab697a
 --- /dev/null
 +++ b/common/zxsec/direct_offload.go
-@@ -0,0 +1,850 @@
+@@ -0,0 +1,776 @@
 +// SPDX-License-Identifier: MIT
 +package zxsec
 +
@@ -2941,70 +2953,6 @@ index 0000000000000000000000000000000000000000..dae6435b2a210fb0c433cfc5589d4065
 +	}
 +}
 +
-+func hasRuleKeyToken(s, token string) bool {
-+	offset := 0
-+	for offset < len(s) {
-+		idx := strings.Index(s[offset:], token)
-+		if idx < 0 {
-+			return false
-+		}
-+		pos := offset + idx
-+		if pos == 0 {
-+			return true
-+		}
-+		switch s[pos-1] {
-+		case ' ', '(', '&', '|', '[':
-+			return true
-+		}
-+		offset = pos + len(token)
-+	}
-+	return false
-+}
-+
-+var nonDestinationRuleTokens = [...]string{
-+	"clash_mode=",
-+	"inbound=",
-+	"ip_version=",
-+	"network=",
-+	"auth_user=",
-+	"protocol=",
-+	"client=",
-+	"source_",
-+	"rule_set_ip_cidr_match_source",
-+	"port=",
-+	"port_range=",
-+	"process_",
-+	"package_",
-+	"user=",
-+	"user_id=",
-+	"wifi_",
-+	"network_type=",
-+	"network_is_expensive",
-+	"network_is_constrained",
-+	"interface_address=",
-+	"network_interface_address=",
-+	"default_interface_address=",
-+}
-+
-+// IsDestinationScopedRouteRule returns true only when a matched route rule (or
-+// empty final rule) depends purely on destination IP/domain attributes, preventing
-+// host-specific, port-specific, protocol-specific, or temporary clash_mode rules
-+// from bleeding globally into @dynamic_direct_v4/@dynamic_direct_v6.
-+func IsDestinationScopedRouteRule(routeRule string) bool {
-+	if routeRule == "" {
-+		return true
-+	}
-+	if strings.Contains(routeRule, "!(") {
-+		return false
-+	}
-+	for _, tok := range nonDestinationRuleTokens {
-+		if hasRuleKeyToken(routeRule, tok) {
-+			return false
-+		}
-+	}
-+	return true
-+}
-+
 +func isOffloadableInboundType(inboundType string) bool {
 +	switch inboundType {
 +	case "tun", "tproxy", "redirect":
@@ -3014,21 +2962,11 @@ index 0000000000000000000000000000000000000000..dae6435b2a210fb0c433cfc5589d4065
 +	}
 +}
 +
-+// RecordDirectOutbound inspects a successful `direct` outbound connection or
-+// packet session and asynchronously schedules eligible public Real-IPs for
-+// insertion into nftables `inet prism @dynamic_direct_v4/@dynamic_direct_v6`.
-+func RecordDirectOutbound(inboundType string, isFakeIP bool, outboundChainLen int, routeRule string, addrs ...netip.Addr) {
-+	if directOffloadDisabledByEnv() {
-+		return
-+	}
-+	defaultDirectOffload.record(inboundType, isFakeIP, outboundChainLen, routeRule, addrs...)
-+}
-+
-+func (m *directOffloadManager) record(inboundType string, isFakeIP bool, outboundChainLen int, routeRule string, addrs ...netip.Addr) {
++func (m *directOffloadManager) record(inboundType string, isFakeIP bool, outboundChainLen int, destinationOnly bool, addrs ...netip.Addr) {
 +	if !m.supported || len(addrs) == 0 {
 +		return
 +	}
-+	if isFakeIP || !isOffloadableInboundType(inboundType) || outboundChainLen > 1 || !IsDestinationScopedRouteRule(routeRule) {
++	if isFakeIP || !isOffloadableInboundType(inboundType) || outboundChainLen > 1 || !destinationOnly {
 +		m.filteredRule.Add(1)
 +		return
 +	}
@@ -3472,10 +3410,10 @@ index 0000000000000000000000000000000000000000..62c22180222147848e63b0afb3fb71e9
 +}
 diff --git a/common/zxsec/direct_offload_test.go b/common/zxsec/direct_offload_test.go
 new file mode 100644
-index 0000000000000000000000000000000000000000..270d5395eee33521ed1b765a2635441a59b3ab24
+index 0000000000000000000000000000000000000000..065c6fbf7f360b979cb8898ae9e31b9c1ed78471
 --- /dev/null
 +++ b/common/zxsec/direct_offload_test.go
-@@ -0,0 +1,729 @@
+@@ -0,0 +1,721 @@
 +// SPDX-License-Identifier: MIT
 +package zxsec
 +
@@ -3494,7 +3432,9 @@ index 0000000000000000000000000000000000000000..270d5395eee33521ed1b765a2635441a
 +	"github.com/mdlayher/netlink/nltest"
 +	"github.com/sagernet/sing-box/adapter"
 +	C "github.com/sagernet/sing-box/constant"
++	"github.com/sagernet/sing-box/route/rule"
 +	M "github.com/sagernet/sing/common/metadata"
++	"github.com/stretchr/testify/require"
 +)
 +
 +func TestIsOffloadablePublicUnicastIP(t *testing.T) {
@@ -3568,49 +3508,39 @@ index 0000000000000000000000000000000000000000..270d5395eee33521ed1b765a2635441a
 +	}
 +}
 +
-+func TestIsDestinationScopedRouteRule(t *testing.T) {
-+	allow := []string{
-+		"",
-+		"domain=apple.com",
-+		"domain=passport.baidu.com",
-+		"domain=sport.sina.com.cn",
-+		"domain=myuser.example.com",
-+		"domain_suffix=.cn",
-+		"rule_set=geosite-cn",
-+		"ip_cidr=223.5.5.0/24",
-+		"(domain_suffix=.apple.com || rule_set=geosite-apple)",
++func TestDestinationScopedRouteRule(t *testing.T) {
++	for _, tc := range []struct {
++		conditions string
++		want       bool
++	}{
++		{`"domain":"apple.com"`, true},
++		{`"domain_suffix":".cn"`, true},
++		{`"ip_cidr":"223.5.5.0/24"`, true},
++		{`"type":"logical","mode":"or","rules":[{"domain":"example.com"},{"ip_cidr":"1.1.1.1"}]`, true},
++		{`"type":"logical","mode":"and","rules":[{"domain":"example.com"},{"port":80}]`, false},
++		{`"domain_suffix":".cn","invert":true`, false},
++		{`"domain":"example.com","port":80`, false},
++		{`"port_range":"6881:6889"`, false},
++		{`"source_ip_cidr":"192.168.1.50/32"`, false},
++		{`"source_mac_address":"aa:bb:cc:dd:ee:ff"`, false},
++		{`"source_port":5353`, false},
++		{`"protocol":"quic"`, false},
++		{`"network":"udp"`, false},
++		{`"inbound":"mixed-in"`, false},
++		{`"process_name":"curl"`, false},
++		{`"package_name":"com.example.app"`, false},
++		{`"user":"root"`, false},
++		{`"user_id":1000`, false},
++		{`"wifi_ssid":"HomeWiFi"`, false},
++		{`"clash_mode":"direct"`, false},
++	} {
++		t.Run(tc.conditions, func(t *testing.T) {
++			matched := directRoute(t, t.Context(), `{`+tc.conditions+`,"outbound":"direct"}`)
++			require.Equal(t, tc.want, rule.IsDestinationScoped(&adapter.InboundContext{}, matched))
++		})
 +	}
-+	for _, r := range allow {
-+		if !IsDestinationScopedRouteRule(r) {
-+			t.Errorf("expected destination-scoped rule %q to be allowed", r)
-+		}
-+	}
-+
-+	deny := []string{
-+		"clash_mode=direct",
-+		"port=80",
-+		"port_range=6881:6889",
-+		"(domain_suffix=.example.com && port=80)",
-+		"source_ip_cidr=192.168.1.50/32",
-+		"source_mac_address=aa:bb:cc:dd:ee:ff",
-+		"source_port=5353",
-+		"protocol=bittorrent",
-+		"protocol=quic",
-+		"network=udp",
-+		"inbound=mixed-in",
-+		"process_name=curl",
-+		"package_name=com.example.app",
-+		"user=root",
-+		"user_id=0",
-+		"wifi_ssid=HomeWiFi",
-+		"!(domain_suffix=.google.com)",
-+		"rule_set_ip_cidr_match_source=true",
-+	}
-+	for _, r := range deny {
-+		if IsDestinationScopedRouteRule(r) {
-+			t.Errorf("expected non-destination-scoped rule %q to be rejected", r)
-+		}
-+	}
++	require.False(t, rule.IsDestinationScoped(&adapter.InboundContext{}, nil))
++	require.False(t, rule.IsDestinationScoped(&adapter.InboundContext{}, stubFlowRule{desc: "rule_set=geoip-cn"}))
 +}
 +
 +func TestDirectOffloadLRUDedupRefreshAndEviction(t *testing.T) {
@@ -3843,7 +3773,7 @@ index 0000000000000000000000000000000000000000..270d5395eee33521ed1b765a2635441a
 +
 +	ip4 := netip.MustParseAddr("17.253.144.10")
 +	ip6 := netip.MustParseAddr("2400:3200::1")
-+	mgr.record("tproxy", false, 1, "domain_suffix=.apple.com", ip4)
++	mgr.record("tproxy", false, 1, true, ip4)
 +
 +	deadline := time.Now().Add(2 * time.Second)
 +	for time.Now().Before(deadline) {
@@ -3868,13 +3798,13 @@ index 0000000000000000000000000000000000000000..270d5395eee33521ed1b765a2635441a
 +		wg.Add(1)
 +		go func(id int) {
 +			defer wg.Done()
-+			mgr.record("tproxy", false, 1, "domain_suffix=.apple.com", ip4, ip6)
-+			mgr.record("tun", false, 1, "", netip.MustParseAddr(fmt.Sprintf("223.5.5.%d", id+1)))
++			mgr.record("tproxy", false, 1, true, ip4, ip6)
++			mgr.record("tun", false, 1, true, netip.MustParseAddr(fmt.Sprintf("223.5.5.%d", id+1)))
 +			// Filtered calls: Fake-IP, port-scoped rule, selector group, RFC1918
-+			mgr.record("tproxy", true, 1, "domain_suffix=.apple.com", netip.MustParseAddr("1.2.3.4"))
-+			mgr.record("tproxy", false, 2, "domain_suffix=.apple.com", netip.MustParseAddr("1.2.3.5"))
-+			mgr.record("tproxy", false, 1, "port=80", netip.MustParseAddr("1.2.3.6"))
-+			mgr.record("tproxy", false, 1, "", netip.MustParseAddr("198.18.0.25"), netip.MustParseAddr("192.168.1.1"))
++			mgr.record("tproxy", true, 1, true, netip.MustParseAddr("1.2.3.4"))
++			mgr.record("tproxy", false, 2, true, netip.MustParseAddr("1.2.3.5"))
++			mgr.record("tproxy", false, 1, false, netip.MustParseAddr("1.2.3.6"))
++			mgr.record("tproxy", false, 1, true, netip.MustParseAddr("198.18.0.25"), netip.MustParseAddr("192.168.1.1"))
 +		}(g)
 +	}
 +	wg.Wait()
@@ -4005,14 +3935,14 @@ index 0000000000000000000000000000000000000000..270d5395eee33521ed1b765a2635441a
 +		Destination:   M.SocksaddrFrom(ip1, 443),
 +		RouteRule:     "domain_suffix=.cn",
 +		OutboundChain: []adapter.Outbound{directOB},
-+	}, nil, directOB)
++	}, directRoute(t, t.Context(), `{"domain_suffix":".cn","outbound":"direct"}`), directOB)
 +
 +	ip2 := netip.MustParseAddr("2400:3200::1")
 +	_ = tracker.RoutedFlow(context.Background(), adapter.InboundContext{
 +		InboundType:   C.TypeTun,
 +		Destination:   M.SocksaddrFrom(ip2, 0),
 +		OutboundChain: []adapter.Outbound{directOB},
-+	}, stubFlowRule{desc: "rule_set=geoip-cn"}, directOB)
++	}, directRoute(t, t.Context(), `{"ip_cidr":"2400:3200::1","outbound":"direct"}`), directOB)
 +
 +	_ = tracker.RoutedConnection(context.Background(), c1, adapter.InboundContext{
 +		InboundType:   C.TypeTProxy,
@@ -4151,7 +4081,7 @@ index 0000000000000000000000000000000000000000..270d5395eee33521ed1b765a2635441a
 +	mockNPU.failErr = syscall.ENODEV
 +	mockNPU.mu.Unlock()
 +
-+	mgr.record("tun", false, 1, "domain_suffix=.qq.com", ip4)
++	mgr.record("tun", false, 1, true, ip4)
 +	deadline := time.Now().Add(2 * time.Second)
 +	for time.Now().Before(deadline) {
 +		if mgr.snapshot().ElementsSynced >= 1 {
@@ -4174,7 +4104,7 @@ index 0000000000000000000000000000000000000000..270d5395eee33521ed1b765a2635441a
 +	mockNPU.failErr = nil
 +	mockNPU.mu.Unlock()
 +
-+	mgr.record("tun", false, 1, "domain_suffix=.chinatelecom.cn", ip6)
++	mgr.record("tun", false, 1, true, ip6)
 +	deadline = time.Now().Add(2 * time.Second)
 +	for time.Now().Before(deadline) {
 +		if mgr.snapshot().NPUElementsSynced >= 1 && mgr.snapshot().NetlinkErrors >= 1 {
@@ -4189,7 +4119,7 @@ index 0000000000000000000000000000000000000000..270d5395eee33521ed1b765a2635441a
 +	nftErr = 0
 +	mu.Unlock()
 +
-+	mgr.record("tun", false, 1, "domain_suffix=.chinatelecom.cn", ip6)
++	mgr.record("tun", false, 1, true, ip6)
 +	deadline = time.Now().Add(2 * time.Second)
 +	for time.Now().Before(deadline) {
 +		if mgr.snapshot().ElementsSynced >= 2 {
@@ -4307,10 +4237,10 @@ index 0000000000000000000000000000000000000000..3b53b91780bcc31e1dfe718893294e5c
 +}
 diff --git a/common/zxsec/direct_tracker.go b/common/zxsec/direct_tracker.go
 new file mode 100644
-index 0000000000000000000000000000000000000000..52b5eccad20fa8f1de65704833da7155977874ad
+index 0000000000000000000000000000000000000000..9091f11501cafbec10dd0b8d63501aee8cb0beb4
 --- /dev/null
 +++ b/common/zxsec/direct_tracker.go
-@@ -0,0 +1,67 @@
+@@ -0,0 +1,64 @@
 +// SPDX-License-Identifier: MIT
 +package zxsec
 +
@@ -4321,6 +4251,7 @@ index 0000000000000000000000000000000000000000..52b5eccad20fa8f1de65704833da7155
 +
 +	"github.com/sagernet/sing-box/adapter"
 +	C "github.com/sagernet/sing-box/constant"
++	"github.com/sagernet/sing-box/route/rule"
 +	"github.com/sagernet/sing-tun"
 +	N "github.com/sagernet/sing/common/network"
 +)
@@ -4366,15 +4297,11 @@ index 0000000000000000000000000000000000000000..52b5eccad20fa8f1de65704833da7155
 +	if metadata.FakeIP || metadata.RouteOriginalDestination.IsValid() || !metadata.Destination.Addr.IsValid() {
 +		return
 +	}
-+	ruleDesc := metadata.RouteRule
-+	if ruleDesc == "" && matchedRule != nil {
-+		ruleDesc = matchedRule.String()
-+	}
 +	t.mgr.record(
 +		metadata.InboundType,
 +		metadata.FakeIP,
 +		len(metadata.OutboundChain),
-+		ruleDesc,
++		rule.IsDestinationScoped(metadata, matchedRule),
 +		metadata.Destination.Addr,
 +	)
 +}
@@ -8480,6 +8407,120 @@ index 0000000000000000000000000000000000000000..4f5c6aedb7283bf7e655d729cb2656c4
 +		t.Fatalf("expected RX splice enabled after VMess response header read")
 +	}
 +}
+diff --git a/route/rule/destination_scope.go b/route/rule/destination_scope.go
+new file mode 100644
+index 0000000000000000000000000000000000000000..5e1468b8d08d3702acabadfb1dbb0e635ea2a814
+--- /dev/null
++++ b/route/rule/destination_scope.go
+@@ -0,0 +1,39 @@
++// SPDX-License-Identifier: GPL-3.0-or-later
++package rule
++
++import (
++	"github.com/sagernet/sing-box/adapter"
++	"github.com/sagernet/sing/common"
++)
++
++// IsDestinationScoped requires every condition to depend on the destination.
++// The match carries the scope of the snapshot it used, even after a rule set reload.
++func IsDestinationScoped(metadata *adapter.InboundContext, matched adapter.Rule) bool {
++	return !metadata.NonDestinationRuleSet && destinationOnly(matched)
++}
++
++func destinationOnly(raw adapter.HeadlessRule) bool {
++	switch r := raw.(type) {
++	case *DefaultRule:
++		return r.destinationOnly()
++	case *LogicalRule:
++		return !r.invert && len(r.rules) > 0 && common.All(r.rules, destinationOnly)
++	case *DefaultHeadlessRule:
++		return r.destinationOnly()
++	case *LogicalHeadlessRule:
++		return !r.invert && len(r.rules) > 0 && common.All(r.rules, destinationOnly)
++	default:
++		return false
++	}
++}
++
++func (r *abstractDefaultRule) destinationOnly() bool {
++	n := len(r.destinationAddressItems) + len(r.destinationIPCIDRItems)
++	if set := r.ruleSetItem; set != nil {
++		if set.ipCidrMatchSource || len(set.setList) == 0 {
++			return false
++		}
++		n++
++	}
++	return !r.invert && n > 0 && n == len(r.allItems)
++}
+diff --git a/route/rule/rule_item_rule_set.go b/route/rule/rule_item_rule_set.go
+index 7b6198b1577100eb226b1d202fe1b3ff0d8bd8c3..fbd20903ff534377ec6f2a9d26b4fb5dba8f406e 100644
+--- a/route/rule/rule_item_rule_set.go
++++ b/route/rule/rule_item_rule_set.go
+@@ -83,6 +83,9 @@ func (r *RuleSetItem) matchWithOuterGroups(metadata *adapter.InboundContext, out
+ 		var rule adapter.HeadlessRule = ruleSet
+ 		if provider, isProvider := ruleSet.(ruleSetContentProvider); isProvider {
+ 			content := provider.loadContent()
++			if r.ipCidrMatchSource || !content.destinationOnly {
++				metadata.NonDestinationRuleSet = true
++			}
+ 			branch := content.mergeableRule()
+ 			if branch != nil {
+ 				branchGroups, branchMatched := branch.evaluateForMerge(metadata)
+@@ -102,6 +105,8 @@ func (r *RuleSetItem) matchWithOuterGroups(metadata *adapter.InboundContext, out
+ 				continue
+ 			}
+ 			rule = content
++		} else {
++			metadata.NonDestinationRuleSet = true
+ 		}
+ 		if outerDone && rule.Match(metadata) {
+ 			if metadata.DeferredIPCIDRMatchGroups == 0 {
+@@ -130,8 +135,17 @@ type ruleSetContentProvider interface {
+ }
+ 
+ type ruleSetContent struct {
+-	rules    []adapter.HeadlessRule
+-	metadata adapter.RuleSetMetadata
++	rules           []adapter.HeadlessRule
++	metadata        adapter.RuleSetMetadata
++	destinationOnly bool
++}
++
++func newRuleSetContent(rules []adapter.HeadlessRule, metadata adapter.RuleSetMetadata) *ruleSetContent {
++	return &ruleSetContent{
++		rules:           rules,
++		metadata:        metadata,
++		destinationOnly: len(rules) > 0 && common.All(rules, destinationOnly),
++	}
+ }
+ 
+ func (c *ruleSetContent) mergeableRule() *DefaultHeadlessRule {
+diff --git a/route/rule/rule_set_local.go b/route/rule/rule_set_local.go
+index f0aeadbcc0892685aa50bff74e6991c48df7b22b..84a4d7f0674fac31efde29bbc4b6e568387ddfd9 100644
+--- a/route/rule/rule_set_local.go
++++ b/route/rule/rule_set_local.go
+@@ -130,7 +130,7 @@ func (s *LocalRuleSet) reloadRules(headlessRules []option.HeadlessRule) error {
+ 	if err != nil {
+ 		return err
+ 	}
+-	s.content.Store(&ruleSetContent{rules: rules, metadata: metadata})
++	s.content.Store(newRuleSetContent(rules, metadata))
+ 	s.access.Lock()
+ 	callbacks := s.callbacks.Array()
+ 	s.access.Unlock()
+diff --git a/route/rule/rule_set_remote.go b/route/rule/rule_set_remote.go
+index a3d8bca967adbf3bad0c4f0fc0902b094a64e3b9..b15b9bbd6b2ead481c1a806cbc9de3dd95563327 100644
+--- a/route/rule/rule_set_remote.go
++++ b/route/rule/rule_set_remote.go
+@@ -209,7 +209,7 @@ func (s *RemoteRuleSet) loadBytes(content []byte) error {
+ 	if err != nil {
+ 		return err
+ 	}
+-	s.content.Store(&ruleSetContent{rules: rules, metadata: metadata})
++	s.content.Store(newRuleSetContent(rules, metadata))
+ 	s.access.Lock()
+ 	callbacks := s.callbacks.Array()
+ 	s.access.Unlock()
 diff --git a/third_party/go-zx279133-sec/README.md b/third_party/go-zx279133-sec/README.md
 new file mode 100644
 index 0000000000000000000000000000000000000000..d355303031ba314f61ace6d8ca4da318a97ae31e
@@ -11820,10 +11861,10 @@ index 0000000000000000000000000000000000000000..531d3c3a6820235d64d22b0c63f4eb21
 +}
 diff --git a/third_party/go-zx279133-sec/sec_linux.go b/third_party/go-zx279133-sec/sec_linux.go
 new file mode 100644
-index 0000000000000000000000000000000000000000..517f15b61c72155bef2709fd9087fadbc0e61205
+index 0000000000000000000000000000000000000000..5e4694091540d8fc7ac8004baa423d7d611a4502
 --- /dev/null
 +++ b/third_party/go-zx279133-sec/sec_linux.go
-@@ -0,0 +1,629 @@
+@@ -0,0 +1,627 @@
 +//go:build linux
 +
 +// SPDX-License-Identifier: MIT
@@ -12145,12 +12186,10 @@ index 0000000000000000000000000000000000000000..517f15b61c72155bef2709fd9087fadb
 +		if errno == 0 {
 +			return nil
 +		}
-+		if errno != syscall.ENOTTY && errno != syscall.EINVAL {
++		if errno != syscall.ENOTTY {
 +			return errno
 +		}
-+		if errno == syscall.ENOTTY {
-+			d.noSubmitOne.Store(true)
-+		}
++		d.noSubmitOne.Store(true)
 +	}
 +	var ops [1]Op
 +	ops[0] = *op
