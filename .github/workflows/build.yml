@@ -1,0 +1,120 @@
+name: G7615AV5
+on:
+  workflow_dispatch:
+    inputs:
+      mode:
+        type: choice
+        description: 构建模式
+        required: true
+        default: full
+        options: [full, sing-box]
+permissions:
+  contents: read
+concurrency:
+  group: g7615av5-${{ github.run_id }}
+  cancel-in-progress: false
+jobs:
+  core:
+    runs-on: ubuntu-24.04
+    if: github.ref == 'refs/heads/main'
+    outputs:
+      checksum: ${{ steps.build.outputs.checksum }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Prepare build host
+        run: bash ci/host.sh core
+      - name: Check approved cases before downloading upstream trees
+        run: |
+          cargo fmt --check
+          cargo check --locked --all-targets
+          cargo clippy --locked --all-targets -- -D warnings
+          cargo test --locked
+          bash ci/spec.sh
+          bash tests/defaults.sh
+          bash tests/draft.sh
+      - name: Build and check sing-box
+        id: build
+        run: |
+          cargo run --locked --release -- build sing-box
+          target/release/zwrt-build verify sing-box dist/sing-box-*
+          gzip -dc dist/sing-box-*/sing-box-linux-arm64-zxsec.gz > tmp/core
+          chmod +x tmp/core
+          qemu-aarch64 tmp/core check -c tests/native.json
+          echo "folder=$(dirname dist/sing-box-*/SHA256SUMS)" >> "$GITHUB_OUTPUT"
+          echo "checksum=$(sha256sum dist/sing-box-*/SHA256SUMS | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: core-${{ github.run_id }}
+          path: ${{ steps.build.outputs.folder }}/
+          if-no-files-found: error
+          compression-level: 0
+          overwrite: true
+  firmware:
+    needs: core
+    if: inputs.mode == 'full'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 360
+    outputs:
+      checksum: ${{ steps.build.outputs.checksum }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - run: bash ci/host.sh full
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: core-${{ github.run_id }}
+          path: tmp/input
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: tmp/dl
+          key: zwrt-dl-${{ runner.arch }}-${{ hashFiles('versions.toml', 'configs/*', 'patches/zwrt/*') }}
+      - id: build
+        env:
+          CORE_SUM: ${{ needs.core.outputs.checksum }}
+        run: |
+          printf '%s  tmp/input/SHA256SUMS\n' "$CORE_SUM" | sha256sum -c -
+          cargo run --locked --release -- build full --core-from tmp/input
+          target/release/zwrt-build verify full dist/full-*
+          bash tests/dashboard.sh tmp/full-*/sing-box-zxsec tmp/full-*/dashboard
+          cmp tmp/input/sing-box-linux-arm64-zxsec.gz dist/full-*/sing-box-linux-arm64-zxsec.gz
+          echo "folder=$(dirname dist/full-*/SHA256SUMS)" >> "$GITHUB_OUTPUT"
+          echo "checksum=$(sha256sum dist/full-*/SHA256SUMS | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: firmware-${{ github.run_id }}
+          path: ${{ steps.build.outputs.folder }}/
+          if-no-files-found: error
+          compression-level: 0
+          overwrite: true
+  draft:
+    needs: [core, firmware]
+    if: >-
+      always() && !cancelled() && github.ref == 'refs/heads/main' &&
+      needs.core.result == 'success' &&
+      ((inputs.mode == 'full' && needs.firmware.result == 'success') ||
+      (inputs.mode == 'sing-box' && needs.firmware.result == 'skipped'))
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    env:
+      MODE: ${{ inputs.mode }}
+      EXPECTED: ${{ inputs.mode == 'full' && needs.firmware.outputs.checksum || needs.core.outputs.checksum }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: ${{ inputs.mode == 'full' && 'firmware' || 'core' }}-${{ github.run_id }}
+          path: tmp/release
+      - name: Verify files against producing job
+        run: |
+          printf '%s  tmp/release/SHA256SUMS\n' "$EXPECTED" | sha256sum -c -
+          cargo run --locked --release -- verify "$MODE" tmp/release
+      - name: Create or resume this run's draft
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash ci/draft.sh tmp/release

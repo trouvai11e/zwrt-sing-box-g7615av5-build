@@ -1,0 +1,25 @@
+{
+  "log": {"level":"warn"},
+  "http_clients":[{"tag":"assets","detour":"direct"}],
+  "dns":{
+    "servers":[
+      {"type":"udp","tag":"probe","server":"192.0.2.53"},
+      {"type":"fakeip","tag":"fake","inet4_range":"198.18.0.0/15"}
+    ],
+    "strategy":"ipv4_only",
+    "optimistic":{"enabled":true,"timeout":"12h"},
+    "rules":[
+      {"action":"evaluate","server":"probe"},
+      {"match_response":true,"ip_cidr":["192.0.2.0/24"],"action":"respond"},
+      {"query_type":["A"],"action":"route","server":"fake"}
+    ],
+    "final":"probe"
+  },
+  "inbounds":[{"type":"tun","tag":"tun","address":["172.19.0.1/30"],"auto_route":true,
+    "auto_redirect":true,"iproute2_table_index":2024,"include_interface":["br-lan"]}],
+  "outbounds":[{"type":"direct","tag":"direct"}],
+  "route":{"auto_detect_interface":true,"default_domain_resolver":"probe","rules":[
+    {"port":53,"action":"hijack-dns"},
+    {"ip_is_private":true,"action":"bypass"}
+  ],"final":"direct"}
+}

@@ -1,0 +1,87 @@
+#!/usr/bin/env bash
+# Execute rootfs defaults against a synthetic UCI and procd boundary.
+set -eu
+work=$(mktemp -d)
+root=$work/fs
+mkdir -p "$root"/{tmp,var/run/prism,etc/init.d,etc/sb-data,usr/share/sing-box-dashboard,usr/libexec/sing-box-zxsec}
+log=$work/calls
+export root log
+export prior=0
+uci() {
+    echo "$*" >> "$log"
+    case "$*" in
+        *zte_onu_net_init*) echo "$prior" ;;
+        *network.lan.ipaddr*) echo 192.168.10.1 ;;
+        *prism.config.enabled*) echo "$enabled" ;;
+    esac
+}
+config_load() { :; }
+config_foreach() { "$1" bridge; }
+config_get() { printf -v "$1" %s br-lan; }
+logger() { echo "$*" >> "$log"; }
+jsonfilter() {
+    case "$*" in
+        *dashboard.path*) echo "$root/usr/share/sing-box-dashboard" ;;
+        *dashboard.enabled*) echo true ;;
+        *secret*) echo "$key" ;;
+        *listen_port*) echo 9095 ;;
+        *listen*) echo 192.168.10.1 ;;
+        *iproute2_table_index*) echo 2024 ;;
+    esac
+}
+nft() { echo "$guard"; }
+procd_open_instance() { echo open >> "$log"; }
+procd_set_param() { echo "$*" >> "$log"; }
+procd_close_instance() { echo close >> "$log"; }
+printf '#!/bin/sh\n[ "$1" != running ]\n' > "$root/etc/init.d/prism"
+printf '#!/bin/sh\n[ -s "$valid" ]\n' > "$root/usr/libexec/sing-box-zxsec/sing-box"
+chmod +x "$root/etc/init.d/prism" "$root/usr/libexec/sing-box-zxsec/sing-box"
+export valid=$work/valid
+fix() {
+    sed -E -e '/^\. \/lib\/functions.sh/d' -e "s#/(etc|usr|tmp|var)/#$root/\\1/#g" "$1"
+}
+# Only replace the absolute paths of the shipped scripts in the test copy.
+for f in files/etc/uci-defaults/*; do
+    fix "$f" > "$work/$(basename "$f")"
+done
+boot() {
+    # shellcheck source=/dev/null
+    for f in "$work"/9*; do ( . "$f" ); done
+}
+prior=1
+boot
+! grep -Eq 'network\.|dhcp\.' "$log" || exit 1
+prior=0
+boot
+for key in 'network.bridge.ports=lan1' 'network.wan.device=lan1' 'network.wan.proto=dhcp' \
+    'network.lan.ipaddr=192.168.10.1' 'dhcp.lan.ra=disabled' 'dhcp.lan.dhcpv6=disabled' 'delete network.wan6'; do
+    grep -Fq "$key" "$log"
+done
+echo 'PASS fresh network defaults and preserved configuration'
+fix files/etc/init.d/sb-native > "$work/native"
+. "$work/native"
+enabled=0
+guard='9095 drop'
+key='test'
+start_service
+printf 'fixture\n' > "$PROFILE"
+printf 'dashboard\n' > "$root/usr/share/sing-box-dashboard/index.html"
+if start_service; then exit 1; fi
+printf 'ok\n' > "$valid"
+enabled=1
+if start_service; then exit 1; fi
+enabled=0
+guard=''
+if start_service; then exit 1; fi
+guard='9095 drop'
+key=''
+if start_service; then exit 1; fi
+key='test'
+test ! -e "$ACTIVE"
+start_service
+test -f "$ACTIVE"
+test "$(grep -c '^open$' "$log")" = 1
+grep -q SINGBOX_NO_PRISM_NFT "$log"
+service_stopped
+test ! -e "$ACTIVE"
+echo 'PASS native missing/invalid profile, mutually exclusive Prism, firewall, secret, start and stop'
