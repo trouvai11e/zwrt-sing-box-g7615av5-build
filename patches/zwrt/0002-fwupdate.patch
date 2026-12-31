@@ -17,7 +17,7 @@ index 542537f..5bad821 100644
 +	option repo 'trouvai11e/zwrt-sing-box-g7615av5-build'
 +	#option proxy 'http://192.168.10.2:7890'
 diff --git a/package/utils/fwupdate/files/fwupdate.uc b/package/utils/fwupdate/files/fwupdate.uc
-index 1d9caeb..caeb88f 100755
+index 1d9caeb..802de33 100755
 --- a/package/utils/fwupdate/files/fwupdate.uc
 +++ b/package/utils/fwupdate/files/fwupdate.uc
 @@ -4,20 +4,15 @@
@@ -288,7 +288,26 @@ index 1d9caeb..caeb88f 100755
  	}
  
  	write_json(CHECK_FILE, result);
-@@ -325,7 +251,7 @@ function download_state() {
+@@ -303,13 +229,17 @@ function process_alive(pid) {
+ 	return pid && fs.access(sprintf('/proc/%d', pid));
+ }
+ 
++function active_download(state) {
++	return state == 'checking' || state == 'downloading' || state == 'verifying';
++}
++
+ function download_state() {
+ 	let st = read_json(DOWNLOAD_FILE);
+ 
+ 	if (!st)
+ 		return { state: 'none' };
+ 
+-	if (st.state == 'downloading' || st.state == 'verifying') {
++	if (active_download(st.state)) {
+ 		if (!process_alive(st.pid))
+ 			return { ...st, state: 'failed', error: 'The download stopped' };
+ 
+@@ -325,7 +255,7 @@ function download_state() {
  // What the overview and the update page show.
  function status() {
  	let cfg = config();
@@ -297,7 +316,7 @@ index 1d9caeb..caeb88f 100755
  	let fw = running_firmware();
  	let chk = read_json(CHECK_FILE);
  	let update = 'unknown';
-@@ -344,13 +270,12 @@ function status() {
+@@ -344,13 +274,12 @@ function status() {
  		else if (img.parsed.count < fw.parsed.count)
  			update = 'newer';
  		else
@@ -312,7 +331,7 @@ index 1d9caeb..caeb88f 100755
  		model: dev.display,
  		model_source: dev.source,
  		ignore: cfg.ignore,
-@@ -383,22 +308,39 @@ function sha256(path) {
+@@ -383,23 +312,49 @@ function sha256(path) {
  	return match(out, /^[0-9a-f]{64}/)?.[0];
  }
  
@@ -341,12 +360,19 @@ index 1d9caeb..caeb88f 100755
 -	let img = read_json(CHECK_FILE)?.release?.image;
  	let cur = download_state();
  
- 	if (cur.state == 'downloading' || cur.state == 'verifying')
+-	if (cur.state == 'downloading' || cur.state == 'verifying')
++	if (active_download(cur.state))
  		return 'A download is already running';
  
 -	if (!img?.url || !img?.sha256)
 -		return 'The latest release has no image with a revision and a SHA-256 digest';
--
++	let task = {
++		state: 'checking',
++		pid: +split(fs.readfile('/proc/self/stat') || '', ' ')[0] || null,
++		started: time()
++	};
++	write_json(DOWNLOAD_FILE, task);
+ 
 -	if (!model_matches(img.name, dev.keys, dev.source != 'manual'))
 -		return 'The release image does not match this device model';
 +	let img = confirmed_image(confirmation);
@@ -357,11 +383,31 @@ index 1d9caeb..caeb88f 100755
 +	}
  
 -	if (cur.state == 'ready' && cur.sha256 == img.sha256)
-+	if (cur.state == 'ready' && matches_download(cur, img) && sha256(IMAGE) === img.sha256)
++	if (cur.state == 'ready' && matches_download(cur, img) && sha256(IMAGE) === img.sha256) {
++		write_json(DOWNLOAD_FILE, cur);
  		return null;
++	}
  
  	fs.unlink(IMAGE);
-@@ -431,13 +373,13 @@ function download() {
+ 	fs.unlink(IMAGE + '.part');
+@@ -416,28 +371,26 @@ function download() {
+ 		return err;
+ 	}
+ 
+-	// readfile runs in this process, so /proc/self is the download itself.
+ 	let st = {
++		...task,
+ 		state: 'downloading',
+-		pid: +split(fs.readfile('/proc/self/stat') || '', ' ')[0] || null,
+ 		revision: img.parsed.revision,
+ 		name: img.name,
+ 		size: img.size,
+-		sha256: img.sha256,
+-		started: time()
++		sha256: img.sha256
+ 	};
+ 
+ 	write_json(DOWNLOAD_FILE, st);
  
  	let err = curl(cfg, [ '--connect-timeout', '15', '--retry', '2',
  		'--speed-limit', '1024', '--speed-time', '60',
@@ -377,7 +423,21 @@ index 1d9caeb..caeb88f 100755
  			err = 'The SHA-256 of the downloaded image does not match the release';
  	}
  
-@@ -471,15 +413,15 @@ function cancel() {
+@@ -457,11 +410,11 @@ function download() {
+ function cancel() {
+ 	let st = download_state();
+ 
+-	if (st.state != 'downloading' && st.state != 'verifying')
++	if (!active_download(st.state))
+ 		return 'No download is running';
+ 
+ 	// The rpcd plugin starts the download in a session of its own: stop curl too.
+-	if (system([ 'kill', '-TERM', '-' + st.pid ]) != 0)
++	if (system([ 'kill', '--', '-' + st.pid ]) != 0)
+ 		system([ 'kill', '-TERM', '' + st.pid ]);
+ 
+ 	fs.unlink(IMAGE + '.part');
+@@ -471,15 +424,15 @@ function cancel() {
  }
  
  // The image must still be the one the release names, and sysupgrade must accept it.
@@ -397,7 +457,7 @@ index 1d9caeb..caeb88f 100755
  
  	if (sha256(IMAGE) != st.sha256)
  		return 'The downloaded image has changed since it was verified';
-@@ -490,8 +432,8 @@ function verify() {
+@@ -490,8 +443,8 @@ function verify() {
  	return null;
  }
  
@@ -408,7 +468,7 @@ index 1d9caeb..caeb88f 100755
  
  	if (err)
  		return err;
-@@ -551,6 +493,14 @@ function result(err) {
+@@ -551,6 +504,14 @@ function result(err) {
  	exit(0);
  }
  
@@ -423,7 +483,7 @@ index 1d9caeb..caeb88f 100755
  switch (ARGV[0]) {
  case 'status':
  	print(sprintf('%J\n', status()));
-@@ -564,16 +514,16 @@ case 'check': {
+@@ -564,16 +525,16 @@ case 'check': {
  }
  
  case 'download':
@@ -443,7 +503,7 @@ index 1d9caeb..caeb88f 100755
  
  case 'ignore':
  	result(ignore(ARGV[1]));
-@@ -583,6 +533,6 @@ case 'daemon':
+@@ -583,6 +544,6 @@ case 'daemon':
  	break;
  
  default:
@@ -452,7 +512,7 @@ index 1d9caeb..caeb88f 100755
  	exit(2);
  }
 diff --git a/package/utils/luci-app-fwupdate/htdocs/luci-static/resources/view/system/fwupdate.js b/package/utils/luci-app-fwupdate/htdocs/luci-static/resources/view/system/fwupdate.js
-index 32594c3..3a39b4a 100644
+index 32594c3..95f2ac5 100644
 --- a/package/utils/luci-app-fwupdate/htdocs/luci-static/resources/view/system/fwupdate.js
 +++ b/package/utils/luci-app-fwupdate/htdocs/luci-static/resources/view/system/fwupdate.js
 @@ -21,6 +21,7 @@ var callCheck = rpc.declare({
@@ -509,7 +569,18 @@ index 32594c3..3a39b4a 100644
  
  			if (dl.state == 'failed' || dl.state == 'none') {
  				ui.hideModal();
-@@ -166,18 +168,18 @@ return view.extend({
+@@ -158,7 +160,9 @@ return view.extend({
+ 				return this.refresh(st);
+ 			}
+ 
+-			dom.content(progress, (dl.state == 'verifying')
++			dom.content(progress, dl.state == 'checking'
++				? '正在核对已确认的固件版本…'
++				: (dl.state == 'verifying')
+ 				? _('Checking the SHA-256…')
+ 				: _('Downloaded %1024.2mB of %1024.2mB').format(dl.received || 0, dl.size || 0));
+ 
+@@ -166,18 +170,18 @@ return view.extend({
  				.then(callStatus).then(poll);
  		}, this);
  
@@ -531,7 +602,7 @@ index 32594c3..3a39b4a 100644
  			if (res.result !== 0) {
  				ui.hideModal();
  				ui.addNotification(null, E('p', _('The firmware was not installed: %s').format(res.message || _('unknown error'))), 'danger');
-@@ -203,7 +205,7 @@ return view.extend({
+@@ -203,7 +207,7 @@ return view.extend({
  		var img = rel && rel.image;
  		var fw = st.firmware || {};
  		var rows = [
@@ -540,7 +611,7 @@ index 32594c3..3a39b4a 100644
  			[ _('Device model'), st.model || '–' ],
  			[ _('Last check'), st.checked ? formatTime(st.checked) : _('never') ]
  		];
-@@ -268,7 +270,7 @@ return view.extend({
+@@ -268,7 +272,7 @@ return view.extend({
  		var m, s, o;
  
  		m = new form.Map('fwupdate', _('Firmware Update'),
@@ -549,7 +620,7 @@ index 32594c3..3a39b4a 100644
  
  		s = m.section(form.NamedSection, 'main', 'fwupdate', _('Settings'));
  
-@@ -277,17 +279,6 @@ return view.extend({
+@@ -277,17 +281,6 @@ return view.extend({
  		o.default = '1';
  		o.rmempty = false;
  

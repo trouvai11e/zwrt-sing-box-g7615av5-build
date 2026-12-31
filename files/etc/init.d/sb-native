@@ -13,7 +13,7 @@ skip() {
 }
 
 start_service() {
-    local lan ctrl secret
+    local lan ctrl secret diagnostic_secret
     [ -s "$PROFILE" ] || { skip "No profile. Routing without proxy."; return 0; }
     case "$(uci -q get prism.config.enabled)" in
         1|on|true|yes|enabled) skip "Disable Prism first"; return 1 ;;
@@ -37,7 +37,12 @@ start_service() {
         skip "Use the bundled Dashboard only"; return 1
     fi
     case "$(jsonfilter -i "$PROFILE" -e '@.experimental.clash_api.external_controller')" in
-        ''|127.0.0.1:9090) ;;
+        '') ;;
+        127.0.0.1:9090)
+            diagnostic_secret=$(jsonfilter -i "$PROFILE" -e '@.experimental.clash_api.secret')
+            if [ "$diagnostic_secret" = "$secret" ] || ! printf '%s' "$diagnostic_secret" | grep -q '[^[:space:]]'; then
+                skip "Require an independent Clash diagnostics secret"; return 1
+            fi ;;
         *) skip "Diagnostics must be loopback only"; return 1 ;;
     esac
     case "$(jsonfilter -i "$PROFILE" -e '@.inbounds[@.type="tun"].iproute2_table_index')" in
