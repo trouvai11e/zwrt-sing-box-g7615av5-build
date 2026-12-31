@@ -4205,6 +4205,106 @@ index 0000000000000000000000000000000000000000..270d5395eee33521ed1b765a2635441a
 +		t.Fatalf("expected NPU tun_direct_ht TTL=%ds for %s, got %d", npuDirectHTTimeoutSec, ip6, ttl6)
 +	}
 +}
+diff --git a/common/zxsec/direct_scope_test.go b/common/zxsec/direct_scope_test.go
+new file mode 100644
+index 0000000000000000000000000000000000000000..3b53b91780bcc31e1dfe718893294e5ce827f6a7
+--- /dev/null
++++ b/common/zxsec/direct_scope_test.go
+@@ -0,0 +1,94 @@
++// SPDX-License-Identifier: MIT
++package zxsec
++
++import (
++	"context"
++	"testing"
++
++	"github.com/sagernet/sing-box/adapter"
++	C "github.com/sagernet/sing-box/constant"
++	"github.com/sagernet/sing-box/option"
++	"github.com/sagernet/sing-box/route/rule"
++	"github.com/sagernet/sing/common/json"
++	M "github.com/sagernet/sing/common/metadata"
++	"github.com/sagernet/sing/service"
++	"github.com/stretchr/testify/require"
++)
++
++type directTestRouter struct {
++	adapter.Router
++	set adapter.RuleSet
++}
++
++func (r directTestRouter) RuleSet(tag string) (adapter.RuleSet, bool) {
++	return r.set, r.set.Name() == tag
++}
++
++func TestDirectFlowRuleSetScope(t *testing.T) {
++	t.Setenv("SINGBOX_NO_PRISM_NFT", "1")
++	t.Setenv("SINGBOX_NO_DIRECT_OFFLOAD", "")
++	t.Setenv("PRISM_NO_DIRECT_OFFLOAD", "")
++	const bySource = `{"rule_set":"clients","rule_set_ip_cidr_match_source":true,"outbound":"direct"}`
++	const byDestination = `{"rule_set":"clients","outbound":"direct"}`
++	for _, tc := range []struct {
++		name, members, route, fallback, secondOutbound string
++		enqueued                                       uint64
++	}{
++		{"source override", `[{"ip_cidr":"192.168.1.10/32"}]`, bySource, "proxy", "proxy", 0},
++		{"source in set", `[{"source_ip_cidr":"192.168.1.10/32"}]`, byDestination, "proxy", "proxy", 0},
++		{"logical source", `[{"ip_cidr":"192.168.1.10/32"}]`,
++			`{"type":"logical","mode":"and","rules":[{"rule_set":"clients","rule_set_ip_cidr_match_source":true},{"ip_cidr":"1.1.1.1"}],"outbound":"direct"}`, "proxy", "proxy", 0},
++		{"proxy before direct", `[{"ip_cidr":"192.168.1.11/32"}]`,
++			`{"rule_set":"clients","rule_set_ip_cidr_match_source":true,"outbound":"proxy"}`, "direct", "proxy", 0},
++		{"destination", `[{"ip_cidr":"1.1.1.1/32"}]`, byDestination, "proxy", "direct", 1},
++	} {
++		t.Run(tc.name, func(t *testing.T) {
++			var members option.PlainRuleSet
++			require.NoError(t, json.UnmarshalContext(t.Context(), []byte(`{"rules":`+tc.members+`}`), &members))
++			set, err := rule.NewLocalRuleSet(t.Context(), nil, "clients", option.RuleSet{Type: C.RuleSetTypeInline, InlineOptions: members})
++			require.NoError(t, err)
++			ctx := service.ContextWith[adapter.Router](t.Context(), directTestRouter{set: set})
++			first := directRoute(t, ctx, tc.route)
++			fallback := directRoute(t, ctx, `{"ip_cidr":"1.1.1.1","outbound":"`+tc.fallback+`"}`)
++
++			mgr := newDirectOffloadManager(true, directOffloadRefreshTTL, nil)
++			mgr.ensureWorkerStarted()
++			defer func() {
++				mgr.stop()
++				<-mgr.doneCh
++			}()
++			tracker := &directFlowTracker{mgr: mgr}
++			for i, client := range []string{"192.168.1.10", "192.168.1.11"} {
++				metadata := adapter.InboundContext{
++					InboundType: C.TypeTProxy,
++					Source:      M.ParseSocksaddrHostPort(client, 30000),
++					Destination: M.ParseSocksaddr("1.1.1.1:443"),
++				}
++				route := first
++				if !route.Match(&metadata) {
++					metadata.ResetRuleCache()
++					route = fallback
++					require.True(t, route.Match(&metadata))
++				}
++				outbound := route.Action().(*rule.RuleActionRoute).Outbound
++				if outbound == "direct" {
++					metadata.RouteRule = route.String()
++					tracker.RoutedConnection(ctx, nil, metadata, route, &stubFlowOutbound{outboundType: C.TypeDirect, tag: outbound})
++				}
++				require.Equal(t, []string{"direct", tc.secondOutbound}[i], outbound, "source %s", client)
++			}
++			require.Equal(t, tc.enqueued, mgr.snapshot().Enqueued, "global direct entries for 1.1.1.1")
++		})
++	}
++}
++
++func directRoute(t *testing.T, ctx context.Context, config string) adapter.Rule {
++	t.Helper()
++	var options option.Rule
++	require.NoError(t, json.UnmarshalContext(ctx, []byte(config), &options))
++	route, err := rule.NewRule(ctx, nil, options, true)
++	require.NoError(t, err)
++	require.NoError(t, route.Start())
++	t.Cleanup(func() { require.NoError(t, route.Close()) })
++	return route
++}
 diff --git a/common/zxsec/direct_tracker.go b/common/zxsec/direct_tracker.go
 new file mode 100644
 index 0000000000000000000000000000000000000000..52b5eccad20fa8f1de65704833da7155977874ad
@@ -11720,10 +11820,10 @@ index 0000000000000000000000000000000000000000..531d3c3a6820235d64d22b0c63f4eb21
 +}
 diff --git a/third_party/go-zx279133-sec/sec_linux.go b/third_party/go-zx279133-sec/sec_linux.go
 new file mode 100644
-index 0000000000000000000000000000000000000000..12326ceab82224b45eec6e471a1b4615a7dfa4d4
+index 0000000000000000000000000000000000000000..517f15b61c72155bef2709fd9087fadbc0e61205
 --- /dev/null
 +++ b/third_party/go-zx279133-sec/sec_linux.go
-@@ -0,0 +1,622 @@
+@@ -0,0 +1,629 @@
 +//go:build linux
 +
 +// SPDX-License-Identifier: MIT
@@ -12021,6 +12121,15 @@ index 0000000000000000000000000000000000000000..12326ceab82224b45eec6e471a1b4615
 +// ZX_SEC_IOC_SUBMIT_ONE fastpath (1 copy_from_user + 1 4B status put_user),
 +// transparently falling back to SubmitBatch on older kernels without 0x06.
 +func (d *Device) SubmitOne(op *Op) error {
++	return d.submitOne(op, func() syscall.Errno {
++		_, _, errno := syscall.Syscall(syscall.SYS_IOCTL, uintptr(d.fd),
++			iocSubmitOne, uintptr(unsafe.Pointer(op)))
++		runtime.KeepAlive(op)
++		return errno
++	})
++}
++
++func (d *Device) submitOne(op *Op, ioctl func() syscall.Errno) error {
 +	if op == nil {
 +		return ErrInvalidArg
 +	}
@@ -12031,9 +12140,7 @@ index 0000000000000000000000000000000000000000..12326ceab82224b45eec6e471a1b4615
 +		if !d.acquireRef() {
 +			return ErrUnavailable
 +		}
-+		_, _, errno := syscall.Syscall(syscall.SYS_IOCTL, uintptr(d.fd),
-+			iocSubmitOne, uintptr(unsafe.Pointer(op)))
-+		runtime.KeepAlive(op)
++		errno := ioctl()
 +		d.releaseRef()
 +		if errno == 0 {
 +			return nil
@@ -12345,6 +12452,48 @@ index 0000000000000000000000000000000000000000..12326ceab82224b45eec6e471a1b4615
 +	g.dev.ReleaseSlot(slotOff)
 +	sdkStats.aesGCM.rx.recordHW(pLen)
 +	return ret, nil
++}
+diff --git a/third_party/go-zx279133-sec/sec_linux_test.go b/third_party/go-zx279133-sec/sec_linux_test.go
+new file mode 100644
+index 0000000000000000000000000000000000000000..01f211f0c7209932cf35ad21f662f1cb30c71c6a
+--- /dev/null
++++ b/third_party/go-zx279133-sec/sec_linux_test.go
+@@ -0,0 +1,36 @@
++// SPDX-License-Identifier: MIT
++package zx279133sec
++
++import (
++	"syscall"
++	"testing"
++)
++
++func TestSubmitOneErrors(t *testing.T) {
++	for _, tc := range []struct {
++		name        string
++		errno       syscall.Errno
++		wantErr     syscall.Errno
++		wantSingles int
++	}{
++		{"EINVAL", syscall.EINVAL, syscall.EINVAL, 2},
++		{"ENOTTY", syscall.ENOTTY, syscall.EBADF, 1},
++	} {
++		t.Run(tc.name, func(t *testing.T) {
++			d := &Device{fd: -1}
++			singles := 0
++			for i := 0; i < 2; i++ {
++				err := d.submitOne(new(Op), func() syscall.Errno {
++					singles++
++					return tc.errno
++				})
++				if err != tc.wantErr {
++					t.Fatalf("request %d: got %v, want %v", i+1, err, tc.wantErr)
++				}
++			}
++			if singles != tc.wantSingles {
++				t.Fatalf("single ioctl attempts = %d, want %d", singles, tc.wantSingles)
++			}
++		})
++	}
 +}
 diff --git a/third_party/go-zx279133-sec/sec_other.go b/third_party/go-zx279133-sec/sec_other.go
 new file mode 100644
