@@ -39,9 +39,6 @@ jobs:
         run: |
           cargo run --locked --release -- build sing-box
           target/release/zwrt-build verify sing-box dist/sing-box-*
-          gzip -dc dist/sing-box-*/sing-box-linux-arm64-zxsec.gz > tmp/core
-          chmod +x tmp/core
-          qemu-aarch64 tmp/core check -c tests/native.json
           echo "folder=$(dirname dist/sing-box-*/SHA256SUMS)" >> "$GITHUB_OUTPUT"
           echo "checksum=$(sha256sum dist/sing-box-*/SHA256SUMS | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -78,7 +75,6 @@ jobs:
           printf '%s  tmp/input/SHA256SUMS\n' "$CORE_SUM" | sha256sum -c -
           cargo run --locked --release -- build full --core-from tmp/input
           target/release/zwrt-build verify full dist/full-*
-          bash tests/dashboard.sh tmp/full-*/sing-box-zxsec tmp/full-*/dashboard
           cmp tmp/input/sing-box-linux-arm64-zxsec.gz dist/full-*/sing-box-linux-arm64-zxsec.gz
           echo "folder=$(dirname dist/full-*/SHA256SUMS)" >> "$GITHUB_OUTPUT"
           echo "checksum=$(sha256sum dist/full-*/SHA256SUMS | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"

@@ -179,5 +179,11 @@ pub(crate) fn prepare(
             .arg(&bin),
         "ARM64 smoke tests",
     )?;
+    execute(
+        Command::new("qemu-aarch64")
+            .arg(&bin)
+            .args(["check", "-c", "tests/native.json"]),
+        "native feature checks",
+    )?;
     Ok(VerifiedCore { bin, sha })
 }

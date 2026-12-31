@@ -163,6 +163,13 @@ pub(crate) fn prepare(tmp: &Path, core: &VerifiedCore, v: &Versions) -> Result<I
     )?;
     let ui = tmp.join("dashboard");
     get(&v.dashboard, &ui, None)?;
+    execute(
+        Command::new("sh")
+            .arg("tests/dashboard.sh")
+            .arg(core.bin())
+            .arg(&ui),
+        "native Dashboard and API",
+    )?;
     let files = tree.join("files");
     overlay(Path::new("files"), &files)?;
     overlay(&ui, &files.join("usr/share/sing-box-dashboard"))?;

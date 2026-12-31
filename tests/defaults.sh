@@ -26,7 +26,7 @@ jsonfilter() {
         *secret*) echo "$key" ;;
         *listen_port*) echo 9095 ;;
         *listen*) echo 192.168.10.1 ;;
-        *iproute2_table_index*) echo 2024 ;;
+        *iproute2_table_index*) echo "$table" ;;
     esac
 }
 nft() { echo "$guard"; }
@@ -60,6 +60,7 @@ done
 echo 'PASS fresh network defaults and preserved configuration'
 fix files/etc/init.d/sb-native > "$work/native"
 . "$work/native"
+table=2024
 enabled=0
 guard='9095 drop'
 key='test'
@@ -70,6 +71,7 @@ if start_service; then exit 1; fi
 printf 'ok\n' > "$valid"
 enabled=1
 if start_service; then exit 1; fi
+table=2024
 enabled=0
 guard=''
 if start_service; then exit 1; fi
@@ -77,11 +79,21 @@ guard='9095 drop'
 key=''
 if start_service; then exit 1; fi
 key='test'
+table=2022
+if start_service; then exit 1; fi
+table=2024
 test ! -e "$ACTIVE"
 start_service
 test -f "$ACTIVE"
 test "$(grep -c '^open$' "$log")" = 1
 grep -q SINGBOX_NO_PRISM_NFT "$log"
 service_stopped
+table=2022
+if start_service; then exit 1; fi
+table=2024
 test ! -e "$ACTIVE"
 echo 'PASS native missing/invalid profile, mutually exclusive Prism, firewall, secret, start and stop'
+
+# Only the built-in paths are managed. Profiles and geodata must survive upgrades.
+grep -q '^/etc/sb-data/' files/lib/upgrade/keep.d/sb-native
+grep -q 'sb_dashboard_guard' files/etc/nftables.d/70-sb-dashboard.nft

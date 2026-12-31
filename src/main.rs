@@ -90,12 +90,15 @@ impl Versions {
 struct Commit(String);
 impl Commit {
     fn current() -> Result<Self> {
-        let git = Command::new("git")
-            .args(["rev-parse", "--verify", "HEAD"])
-            .output()
-            .ok()
-            .filter(|s| s.status.success())
-            .map(|s| String::from_utf8_lossy(&s.stdout).trim().to_owned());
+        // A temporary input directory may itself be nested in an unrelated clone.
+        let git = if std::path::Path::new(".git").exists() {
+            Some(build::output(
+                Command::new("git").args(["rev-parse", "--verify", "HEAD"]),
+                "build commit",
+            )?)
+        } else {
+            None
+        };
         let sha = env::var("GITHUB_SHA").ok();
         if let (Some(g), Some(s)) = (&git, &sha) {
             ensure!(g == s, "commit mismatch")

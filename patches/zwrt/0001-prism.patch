@@ -259,6 +259,30 @@ index c34ed69..27bdaf0 100755
  	wait_core_stopped
  	"$PROG_CTL" flush-mem >/dev/null 2>&1 || true
  	procd_open_service "$(basename "${basescript:-$initscript}")" "$initscript"
+diff --git a/package/fxfall/luci-app-prism/root/lib/upgrade/keep.d/prism b/package/fxfall/luci-app-prism/root/lib/upgrade/keep.d/prism
+index dca5278..39fa7d6 100644
+--- a/package/fxfall/luci-app-prism/root/lib/upgrade/keep.d/prism
++++ b/package/fxfall/luci-app-prism/root/lib/upgrade/keep.d/prism
+@@ -1,4 +1,2 @@
+ /etc/prism/profiles/
+-/etc/prism/ui/
+-/etc/prism/core/
+ /etc/prism/geodata/
+diff --git a/package/fxfall/luci-app-prism/root/lib/upgrade/prism.sh b/package/fxfall/luci-app-prism/root/lib/upgrade/prism.sh
+index c433890..b8ce407 100644
+--- a/package/fxfall/luci-app-prism/root/lib/upgrade/prism.sh
++++ b/package/fxfall/luci-app-prism/root/lib/upgrade/prism.sh
+@@ -134,6 +134,10 @@ prism_filter_conffiles() {
+ 		norm="/${line#/}"
+ 		real_f="${root_pfx}${norm}"
+ 
++		# Only profiles and data should outlive the firmware-managed binaries.
++		case "$norm" in
++			"${storage_dir}/core/"*|"${storage_dir}/ui/"*|/usr/bin/sing-box|/usr/libexec/sing-box-zxsec/*|/usr/share/sing-box-dashboard/*) continue ;;
++		esac
+ 		# Guard active Mihomo / sing-box core binaries and anything under $storage_dir/core/
+ 		case "$norm" in
+ 			"${core_path}"|"${sb_core_path}"|"${storage_dir}/core/"*)
 diff --git a/package/fxfall/luci-app-prism/root/usr/libexec/prism/prism-ctl b/package/fxfall/luci-app-prism/root/usr/libexec/prism/prism-ctl
 index af7c81b..15cc911 100755
 --- a/package/fxfall/luci-app-prism/root/usr/libexec/prism/prism-ctl
@@ -478,7 +502,7 @@ index af7c81b..15cc911 100755
  	fi
  	[ -s "$RUNTIME_DIR/last_error.log" ] && last_err="$(head -n 1 "$RUNTIME_DIR/last_error.log" 2>/dev/null || true)"
 diff --git a/package/fxfall/luci-app-prism/root/usr/libexec/prism/prism-json.uc b/package/fxfall/luci-app-prism/root/usr/libexec/prism/prism-json.uc
-index 46d857f..8b22ced 100755
+index 46d857f..e364a68 100755
 --- a/package/fxfall/luci-app-prism/root/usr/libexec/prism/prism-json.uc
 +++ b/package/fxfall/luci-app-prism/root/usr/libexec/prism/prism-json.uc
 @@ -670,7 +670,6 @@ let tproxy_port = int(getenv('PRISM_TPROXY_PORT') || '7893');
@@ -489,12 +513,13 @@ index 46d857f..8b22ced 100755
  let routing_mark = int(getenv('PRISM_ROUTING_MARK') || '1639');
  let sniffer_en = (getenv('PRISM_SNIFFER') || '1') == '1';
  let bypass_cn = (getenv('PRISM_BYPASS_CN') || '1') == '1';
-@@ -1670,13 +1669,11 @@ exp_obj.cache_file = {
+@@ -1669,14 +1668,11 @@ exp_obj.cache_file = {
+ };
  
  let clash_api_obj = {
- 	external_controller: '0.0.0.0:' + ctrl_port,
+-	external_controller: '0.0.0.0:' + ctrl_port,
 -	external_ui: runtime_dir + '/ui',
-+	external_ui: '/usr/share/sing-box-dashboard',
++	external_controller: '127.0.0.1:' + ctrl_port,
  	default_mode: cfg_mode,
  	access_control_allow_origin: [ '*' ],
  	access_control_allow_private_network: true

@@ -1,0 +1,9 @@
+* text=auto eol=lf
+# Unified diff context lines retain the original indentation, including blank context.
+*.patch text eol=lf whitespace=-blank-at-eol,-space-before-tab
+*.stdin -text
+*.stdout -text
+*.stderr -text
+*.gz -text
+*.bin -text
+*.itb -text

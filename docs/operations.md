@@ -1,0 +1,29 @@
+# 运行与回退
+
+## 代理启用条件
+
+原生服务使用 `/usr/libexec/sing-box-zxsec/sing-box`。系统命令 `/usr/bin/sing-box` 是指向该程序的软链接。独立安装时不要把 .gz 直接当作 ELF。正式固件已经集成内核，无需重复安装。
+
+使用你自己审查过的配置和本地规则。在存放私人资料的设备上限制 `/etc/sb-data/` 的访问权限，审查备份内容，避免把它上传到代码仓或构建日志。布置配置前检查以下条件。
+
+1. 使用原生 TUN，显式指定不与 Prism 的 2022、2023 冲突的策略路由表。例如 2024。检查下游接口、DNS 劫持、直连、FakeIP 与环路避免。测试文件只用于构建，示例地址不是可用的上游 DNS。
+2. 原生 services 中的 api 监听当前 LAN 地址和 9095，配置独立非空 secret。dashboard.enabled 为 true，dashboard.path 为 `/usr/share/sing-box-dashboard`，不指定远程下载。默认 fw4 规则只允许本机和默认 br-lan 网段访问此端口。按需进一步限制管理设备。若保留了其他网段，先同步调整访问规则。
+3. 可选的 Clash 诊断控制器仅允许 `127.0.0.1:9090`，单独设置鉴权，不托管面板。不要在外网暴露管理端口。Prism 备用模式与原生服务互斥，切换前先停止并禁用另一套服务。Prism 的规则与配置合成功能不同于原生模式。
+4. 在受控维护窗口运行下列检查。缺少资源、访问保护或有效配置时先查日志。不要通过删除校验或关闭防火墙解决问题。
+
+```sh
+sing-box version
+sing-box check -D /etc/sb-data -c /etc/sb-data/profile.json
+nft list chain inet fw4 sb_dashboard_guard
+/etc/init.d/sb-native restart
+logread -e sb-native
+ip -4 rule
+```
+
+## 异常时
+
+从保留的本地管理入口停止 `/etc/init.d/sb-native stop`，确认策略路由和 DNS 恢复。必要时禁用该服务的自启。保留上一个已验证固件、私人配置备份和设备对应的恢复资料。救援镜像只用于经核实的内存引导流程。不要把救援文件写入闪存。
+
+## 实机记录
+
+按冷启动、升级保留配置、重启和防火墙重载分别记录 WAN 获址、LAN DHCP 与 DNS、IPv6 出口、双服务互斥、代理直连与退出后的恢复。再在同一硬件、客户端、线路与配置下对比 SEC、kTLS、GSO、NPU 和软件回退。记录吞吐、CPU、内存、驱动返回和内核日志。QEMU 输出和单个计数器不能证明硬件命中。

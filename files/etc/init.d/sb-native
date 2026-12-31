@@ -15,27 +15,34 @@ skip() {
 start_service() {
     local lan ctrl secret
     [ -s "$PROFILE" ] || { skip "No profile. Routing without proxy."; return 0; }
-    [ "$(uci -q get prism.config.enabled)" != 1 ] &&
-        [ ! -e /var/run/prism/applied.state ] &&
-        ! /etc/init.d/prism running >/dev/null 2>&1 ||
-        { skip "Stop and disable Prism first"; return 1; }
+    case "$(uci -q get prism.config.enabled)" in
+        1|on|true|yes|enabled) skip "Disable Prism first"; return 1 ;;
+    esac
+    if [ -e /var/run/prism/applied.state ] || /etc/init.d/prism running >/dev/null 2>&1; then
+        skip "Stop Prism first"; return 1
+    fi
     [ -s /usr/share/sing-box-dashboard/index.html ] || { skip "Dashboard missing"; return 1; }
     lan=$(uci -q get network.lan.ipaddr)
     ctrl=$(jsonfilter -i "$PROFILE" -e '@.services[@.type="api"].listen')
     secret=$(jsonfilter -i "$PROFILE" -e '@.services[@.type="api"].secret')
-    [ "$ctrl" = "$lan" ] && [ -n "$secret" ] &&
+    if ! { [ "$ctrl" = "$lan" ] && [ -n "$lan" ] && [ -n "$secret" ] &&
         [ "$(jsonfilter -i "$PROFILE" -e '@.services[@.type="api"].listen_port')" = 9095 ] &&
         [ "$(jsonfilter -i "$PROFILE" -e '@.services[@.type="api"].dashboard.enabled')" = true ] &&
         [ "$(jsonfilter -i "$PROFILE" -e '@.services[@.type="api"].dashboard.path')" = /usr/share/sing-box-dashboard ] &&
-        nft list chain inet fw4 sb_dashboard_guard 2>/dev/null | grep -q '9095 drop' ||
-        { skip "Require protected local API on LAN:9095 and a bundled Dashboard"; return 1; }
+        nft list chain inet fw4 sb_dashboard_guard 2>/dev/null | grep -q '9095 drop'; }; then
+        skip "Require protected local API on LAN:9095 and a bundled Dashboard"; return 1
+    fi
+    if [ -n "$(jsonfilter -i "$PROFILE" -e '@.experimental.clash_api.external_ui')" ] ||
+       [ -n "$(jsonfilter -i "$PROFILE" -e '@.services[@.type="api"].dashboard.download_url')" ]; then
+        skip "Use the bundled Dashboard only"; return 1
+    fi
     case "$(jsonfilter -i "$PROFILE" -e '@.experimental.clash_api.external_controller')" in
         ''|127.0.0.1:9090) ;;
         *) skip "Diagnostics must be loopback only"; return 1 ;;
     esac
-    if jsonfilter -i "$PROFILE" -e '@.inbounds[*].iproute2_table_index' | grep -Eq '^(2022|2023)$'; then
-        skip "Reserved Prism route table"; return 1
-    fi
+    case "$(jsonfilter -i "$PROFILE" -e '@.inbounds[@.type="tun"].iproute2_table_index')" in
+        ""|0|2022|2023|*[!0-9]*) skip "Set an explicit TUN table outside Prism 2022/2023"; return 1 ;;
+    esac
     "$BIN" check -D "$DATA" -c "$PROFILE" >/dev/null 2>&1 ||
         { skip "Invalid profile or missing resource"; return 1; }
     touch "$ACTIVE" || return 1
