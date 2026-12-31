@@ -17,7 +17,7 @@ trap 'exit 1' HUP INT TERM
 
 version=$(SINGBOX_NO_HW_SEC=1 core version)
 printf '%s\n' "$version"
-printf '%s\n' "$version" | grep -q '^sing-box version 1\.14\.12-zxsec-'
+printf '%s\n' "$version" | grep -Eq '^sing-box version 1\.14\.13-zxsec-[0-9a-f]{12}$'
 printf '%s\n' "$version" | grep -q 'linux/arm64'
 core api --help | grep -q 'API service client'
 cat > "$work/full.json" <<'JSON'
