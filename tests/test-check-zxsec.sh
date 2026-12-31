@@ -2,7 +2,25 @@
 set -eu
 check=$(dirname "$0")/check-zxsec.sh
 work=$(mktemp -d)
-trap 'rm -f "$work/a" "$work/b"; rmdir "$work"' EXIT
+trap 'rm -f "$work/a" "$work/b" "$work/probe" "$work/zx279133-sec" "$work/nnp"; rmdir "$work"' EXIT
+
+# Redirect device paths to fixtures and stop at the secret prompt before curl.
+sed 's|/dev/|./|g' "$check" > "$work/probe"
+probe() (
+    cd "$work"
+    sh ./probe </dev/null 2>&1 && exit 1
+    [ "$?" -eq 2 ]
+)
+ln -s /dev/null "$work/zx279133-sec"
+output=$(probe)
+printf '%s\n' "$output" | grep -Fxq '未检测到设备 ./nnp' || { echo "$output" >&2; exit 1; }
+ln -s /dev/null "$work/nnp"
+output=$(probe)
+if printf '%s\n' "$output" | grep -q '未检测到设备'; then
+    echo "$output" >&2
+    exit 1
+fi
+
 sample() {
     printf '{"enabled":%s,"disabled_by_env":false,"memory":{"gomemlimit_mib":56},"tls":{"ktls_tx_upgraded":1,"ktls_rx_upgraded":0,"ktls_fallback_pd1":0},"direct_offload":{"elements_synced":%s,"npu_elements_submitted":%s,"npu_elements_synced":0},"dataplane":{"aes_gcm":{"tx":{"hw_ops":%s},"rx":{"hw_ops":2}}}}\n' "$1" "$2" "$3" "$4"
 }

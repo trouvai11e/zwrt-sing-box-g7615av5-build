@@ -7926,15 +7926,16 @@ index 49afaf9efdcb7be09414e5a7900bb3b3f9e8fde6..4cc6776be2ddb044cc091893d644ca40
 +}
 diff --git a/experimental/clashapi/zxsec_test.go b/experimental/clashapi/zxsec_test.go
 new file mode 100644
-index 0000000000000000000000000000000000000000..817c58dbe1273efce9547e44d25c0c7363c57f9e
+index 0000000000000000000000000000000000000000..e54733574859dc61c97c0e485b86606690b090e4
 --- /dev/null
 +++ b/experimental/clashapi/zxsec_test.go
-@@ -0,0 +1,108 @@
+@@ -0,0 +1,131 @@
 +// SPDX-License-Identifier: MIT
 +package clashapi
 +
 +import (
 +	"encoding/json"
++	"net"
 +	"net/http"
 +	"net/http/httptest"
 +	"sync/atomic"
@@ -7964,6 +7965,17 @@ index 0000000000000000000000000000000000000000..817c58dbe1273efce9547e44d25c0c73
 +	}
 +
 +	// 2. Authenticated GET /zxsec matches Mihomo schema + memory section
++	zx279133sec.ResetAllTelemetry()
++	t.Setenv(zx279133sec.EnvPrismSQMTunnelQoS, "1")
++	sock, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
++	if err != nil {
++		t.Fatal(err)
++	}
++	defer sock.Close()
++	if !zx279133sec.StampOuterConnForFlow(sock, false, 0, "udp", 53, "dns") {
++		t.Fatal("failed to stamp outer UDP socket")
++	}
++
 +	reqGet := httptest.NewRequest(http.MethodGet, "/zxsec", nil)
 +	reqGet.Header.Set("Authorization", "Bearer prism-zxsec-token")
 +	recGet := httptest.NewRecorder()
@@ -7999,6 +8011,9 @@ index 0000000000000000000000000000000000000000..817c58dbe1273efce9547e44d25c0c73
 +		if _, ok := directSection[dKey]; !ok {
 +			t.Fatalf("missing direct_offload.%s in /zxsec response: %v", dKey, directSection)
 +		}
++	}
++	if got := directSection["sqm_tunnel_qos_stamped"]; got != float64(1) {
++		t.Fatalf("GET /zxsec: expected sqm_tunnel_qos_stamped = 1, got %v", got)
 +	}
 +	tlsSection, ok := payload["tls"].(map[string]any)
 +	if !ok {
@@ -8036,6 +8051,14 @@ index 0000000000000000000000000000000000000000..817c58dbe1273efce9547e44d25c0c73
 +	}
 +	if resetCalls.Load() != 1 {
 +		t.Fatalf("expected ResetTelemetryHook called once, got %d", resetCalls.Load())
++	}
++	var resetPayload map[string]any
++	if err := json.Unmarshal(recReset.Body.Bytes(), &resetPayload); err != nil {
++		t.Fatalf("unmarshal /zxsec/reset JSON: %v", err)
++	}
++	resetDirect, _ := resetPayload["direct_offload"].(map[string]any)
++	if got := resetDirect["sqm_tunnel_qos_stamped"]; got != float64(0) {
++		t.Fatalf("POST /zxsec/reset: expected sqm_tunnel_qos_stamped = 0, got %v", got)
 +	}
 +}
 diff --git a/go.mod b/go.mod
