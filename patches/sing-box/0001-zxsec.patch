@@ -11,10 +11,10 @@ index eb17b17dcb17eb65454afb411bd02772f476a165..bfa42b1ce376566192779d585fada9d7
  	// rule cache
  
 diff --git a/box.go b/box.go
-index 91cfa7db88759a8507e27c04b7f042e287c2ea9c..f84fd2fe17d4cd1aa5d308577f78da5ac0acf96d 100644
+index f7a7ef417c01a4adc6924c1888724960d0bdb36b..a2076dfab12bdcf0d1e9bdc91522a036dedcdd47 100644
 --- a/box.go
 +++ b/box.go
-@@ -19,6 +19,7 @@ import (
+@@ -18,6 +18,7 @@ import (
  	"github.com/sagernet/sing-box/common/tls"
  	"github.com/sagernet/sing-box/common/trafficcontrol"
  	"github.com/sagernet/sing-box/common/urltest"
@@ -22,7 +22,7 @@ index 91cfa7db88759a8507e27c04b7f042e287c2ea9c..f84fd2fe17d4cd1aa5d308577f78da5a
  	C "github.com/sagernet/sing-box/constant"
  	"github.com/sagernet/sing-box/dns"
  	"github.com/sagernet/sing-box/experimental"
-@@ -236,6 +237,7 @@ func New(options Options) (*Box, error) {
+@@ -239,6 +240,7 @@ func New(options Options) (*Box, error) {
  	httpClientService := adapter.LifecycleService(httpClientManager)
  	router := route.NewRouter(ctx, logFactory, routeOptions, dnsOptions)
  	service.MustRegister[adapter.Router](ctx, router)
@@ -505,13 +505,13 @@ index 0000000000000000000000000000000000000000..896ba9d734134d42ce95a78f5a9c3689
 +	}
 +}
 diff --git a/common/ktls/ktls_key_update.go b/common/ktls/ktls_key_update.go
-index 35268e8fa9290912e042b00b540a9d1a249b2086..2dc8b98cf0bc95a3b3f5a372f269e5fadb417669 100644
+index a9bdac12f9d6f5ecf0eb5785bc8b4b8441d0ec1b..2eed7f1c0a5524751e5be85de4eed7f572250d8d 100644
 --- a/common/ktls/ktls_key_update.go
 +++ b/common/ktls/ktls_key_update.go
 @@ -59,6 +59,11 @@ func (c *Conn) handleKeyUpdate(keyUpdate *keyUpdateMsg) error {
  
  	newSecret := nextTrafficSecret(cipherSuite, *c.rawConn.In.TrafficSecret)
- 	c.rawConn.In.SetTrafficSecret(cipherSuite, 0 /*tls.QUICEncryptionLevelInitial*/, newSecret)
+ 	c.rawConn.In.SetTrafficSecret(*c.rawConn.CipherSuite, 0 /*tls.QUICEncryptionLevelInitial*/, newSecret)
 +	if !c.kernelRx {
 +		if hook, ok := c.conn.(interface{ OnTLS13RXKeyUpdateLocked() }); ok {
 +			hook.OnTLS13RXKeyUpdateLocked()
@@ -531,7 +531,7 @@ index 35268e8fa9290912e042b00b540a9d1a249b2086..2dc8b98cf0bc95a3b3f5a372f269e5fa
  			return c.rawConn.Out.SetErrorLocked(fmt.Errorf("ktls: resetupTX failed: %w", err))
 @@ -91,7 +96,7 @@ func (c *Conn) handleKeyUpdate(keyUpdate *keyUpdateMsg) error {
  		newSecret := nextTrafficSecret(cipherSuite, *c.rawConn.Out.TrafficSecret)
- 		c.rawConn.Out.SetTrafficSecret(cipherSuite, 0 /*QUICEncryptionLevelInitial*/, newSecret)
+ 		c.rawConn.Out.SetTrafficSecret(*c.rawConn.CipherSuite, 0 /*QUICEncryptionLevelInitial*/, newSecret)
  
 -		err = resetup()
 +		err = c.applyResetupTX(support)
@@ -548,7 +548,7 @@ index 35268e8fa9290912e042b00b540a9d1a249b2086..2dc8b98cf0bc95a3b3f5a372f269e5fa
  	}
  	if err := c.readHandshakeBytes(4 + n); err != nil {
 diff --git a/common/ktls/ktls_linux.go b/common/ktls/ktls_linux.go
-index ae15309fd9dbcdb4c486b6f8ba4356c35ed3c8f5..7f4aa028ce8cb9b80cd2568ea5840acf8aa52570 100644
+index cecd7922de656fe6662ef8386316a642eee4e50d..7f4aa028ce8cb9b80cd2568ea5840acf8aa52570 100644
 --- a/common/ktls/ktls_linux.go
 +++ b/common/ktls/ktls_linux.go
 @@ -7,6 +7,7 @@ import (
@@ -791,19 +791,31 @@ index ae15309fd9dbcdb4c486b6f8ba4356c35ed3c8f5..7f4aa028ce8cb9b80cd2568ea5840acf
  			}
  		}
  		c.kernelRx = true
-@@ -190,7 +283,7 @@ func (c *Conn) setupKernel(txOffload, rxOffload bool) error {
+@@ -190,9 +283,9 @@ func (c *Conn) setupKernel(txOffload, rxOffload bool) error {
  	return nil
  }
  
 -func (c *Conn) resetupTX() (func() error, error) {
 +func (c *Conn) checkKernelTXRekeySupport() (*Support, error) {
  	if !c.kernelTx {
- 		return nil, nil
+-		return func() error { return nil }, nil
++		return nil, nil
  	}
+ 	support, err := KernelSupport()
+ 	if err != nil {
 @@ -201,15 +294,19 @@ func (c *Conn) resetupTX() (func() error, error) {
  	if !support.TLS_Version13_KeyUpdate {
  		return nil, errors.New("ktls: kernel does not support rekey")
  	}
+-	return func() error {
+-		txCrypto := kernelCipher(support, c.rawConn.Out, *c.rawConn.CipherSuite, false)
+-		if txCrypto == nil {
+-			return errors.New("ktls: set kernelCipher on unsupported tls session")
+-		}
+-		return control.Raw(c.rawSyscallConn, func(fd uintptr) error {
+-			return syscall.SetsockoptString(int(fd), unix.SOL_TLS, TLS_TX, txCrypto.String())
+-		})
+-	}, nil
 +	return support, nil
 +}
 +
@@ -811,16 +823,10 @@ index ae15309fd9dbcdb4c486b6f8ba4356c35ed3c8f5..7f4aa028ce8cb9b80cd2568ea5840acf
 +	if !c.kernelTx || support == nil {
 +		return nil
 +	}
- 	txCrypto := kernelCipher(support, c.rawConn.Out, *c.rawConn.CipherSuite, false)
- 	if txCrypto == nil {
--		return nil, errors.New("ktls: set kernelCipher on unsupported tls session")
++	txCrypto := kernelCipher(support, c.rawConn.Out, *c.rawConn.CipherSuite, false)
++	if txCrypto == nil {
 +		return errors.New("ktls: set kernelCipher on unsupported tls session")
- 	}
--	return func() error {
--		return control.Raw(c.rawSyscallConn, func(fd uintptr) error {
--			return syscall.SetsockoptString(int(fd), unix.SOL_TLS, TLS_TX, txCrypto.String())
--		})
--	}, nil
++	}
 +	defer txCrypto.Zero()
 +	return setsockoptBytes(c.rawSyscallConn, unix.SOL_TLS, TLS_TX, txCrypto.Bytes())
  }
@@ -871,10 +877,10 @@ index ae15309fd9dbcdb4c486b6f8ba4356c35ed3c8f5..7f4aa028ce8cb9b80cd2568ea5840acf
  	if ew != nil {
  		return 0, ew
 diff --git a/common/ktls/ktls_read.go b/common/ktls/ktls_read.go
-index 5609bfb5ebfdbbe5d9c8f58da72e3089823e79a2..0deb95bb926e45499d578594d1d90b7778cf81a8 100644
+index 305ac7bb57e0412fe1a15b2708ef7e5a57abbbaf..3c9d0a13cd8e3af8d693b9a4830f509491bf5f50 100644
 --- a/common/ktls/ktls_read.go
 +++ b/common/ktls/ktls_read.go
-@@ -41,6 +41,7 @@ func (c *Conn) Read(b []byte) (int, error) {
+@@ -37,6 +37,7 @@ func (c *Conn) Read(b []byte) (int, error) {
  	}
  
  	n, _ := c.rawConn.Input.Read(b)
@@ -1408,7 +1414,7 @@ index 8f4b3c38d0a788f9676f67c8d6b274a11640b50c..be493b304879b4e6103cba3cdaf9e729
  	if err == nil {
  		return readWaitConn, nil
 diff --git a/common/tls/std_client.go b/common/tls/std_client.go
-index 64a6e30223f9e03b3e817137975e06c4e99fd605..ea9dc117207db3aa723e8c6975c1ab6651ec3d81 100644
+index f2e0c99a7e90e6a43518e174e3204f36ac9e2ddb..82f26fe133fc6c63cad0c9e0b9f98fc6c20f4987 100644
 --- a/common/tls/std_client.go
 +++ b/common/tls/std_client.go
 @@ -14,12 +14,15 @@ import (
@@ -1427,7 +1433,7 @@ index 64a6e30223f9e03b3e817137975e06c4e99fd605..ea9dc117207db3aa723e8c6975c1ab66
  )
  
  type STDClientConfig struct {
-@@ -171,6 +174,8 @@ func newSTDClient(ctx context.Context, logger logger.ContextLogger, serverAddres
+@@ -165,6 +168,8 @@ func newSTDClient(ctx context.Context, logger logger.ContextLogger, serverAddres
  			}
  			return nil, E.New("unknown cipher_suite: ", cipherSuite)
  		}
@@ -1436,7 +1442,7 @@ index 64a6e30223f9e03b3e817137975e06c4e99fd605..ea9dc117207db3aa723e8c6975c1ab66
  	}
  	for _, curve := range options.CurvePreferences {
  		tlsConfig.CurvePreferences = append(tlsConfig.CurvePreferences, tls.CurveID(curve))
-@@ -252,7 +257,7 @@ func newSTDClient(ctx context.Context, logger logger.ContextLogger, serverAddres
+@@ -246,7 +251,7 @@ func newSTDClient(ctx context.Context, logger logger.ContextLogger, serverAddres
  			return nil, err
  		}
  	}
@@ -7904,10 +7910,10 @@ index 96e74c13b1956559b744a4ba3f6d2cfbe8cf4544..fbc3e99d565806ec3f8fba71a2087e27
  		debug.SetGCPercent(*options.GCPercent)
  	}
 diff --git a/experimental/clashapi/server.go b/experimental/clashapi/server.go
-index 49afaf9efdcb7be09414e5a7900bb3b3f9e8fde6..4cc6776be2ddb044cc091893d644ca4064fd79d2 100644
+index c12c6c53d884944a494a19dc420918e328903be1..90a4aef56a79bbdef47fc50b429a12ae7a41bf46 100644
 --- a/experimental/clashapi/server.go
 +++ b/experimental/clashapi/server.go
-@@ -33,6 +33,8 @@ import (
+@@ -35,6 +35,8 @@ import (
  
  	"github.com/go-chi/chi/v5"
  	"github.com/go-chi/render"
@@ -7916,7 +7922,7 @@ index 49afaf9efdcb7be09414e5a7900bb3b3f9e8fde6..4cc6776be2ddb044cc091893d644ca40
  )
  
  func init() {
-@@ -118,6 +120,8 @@ func NewServer(ctx context.Context, logFactory log.ObservableFactory, options op
+@@ -119,6 +121,8 @@ func NewServer(ctx context.Context, logFactory log.ObservableFactory, options op
  		r.Get("/logs", getLogs(s.ctx, logFactory))
  		r.Get("/traffic", traffic(s.ctx, trafficManager))
  		r.Get("/version", version)
@@ -7925,7 +7931,7 @@ index 49afaf9efdcb7be09414e5a7900bb3b3f9e8fde6..4cc6776be2ddb044cc091893d644ca40
  		r.Mount("/configs", configRouter(s, logFactory))
  		r.Mount("/proxies", proxyRouter(s, s.router))
  		r.Mount("/rules", ruleRouter(s.router))
-@@ -379,3 +383,12 @@ func getLogs(ctx context.Context, logFactory log.ObservableFactory) func(w http.
+@@ -424,3 +428,12 @@ func readLogFrames(ctx context.Context, source io.Reader, controls chan<- wsutil
  func version(w http.ResponseWriter, r *http.Request) {
  	render.JSON(w, r, render.M{"version": "sing-box " + C.Version, "premium": true, "meta": true})
  }
@@ -8076,7 +8082,7 @@ index 0000000000000000000000000000000000000000..e54733574859dc61c97c0e485b866066
 +	}
 +}
 diff --git a/go.mod b/go.mod
-index fe45ab413475f1e65e3c7dac087f37712cd346ce..28b87d94e90027a0f1c51d26eba31d079e60cdf9 100644
+index e6235fc5e2c70c1cedb0e4bd8b92164004f737be..716adf6cd86b75c8ea7d793132dd69563b8727fc 100644
 --- a/go.mod
 +++ b/go.mod
 @@ -190,4 +190,7 @@ require (
@@ -8163,7 +8169,7 @@ index 08f16c18474f107fe1533da89645bd8f49287af4..a0b5f350d210aedeea0fc249a768ac46
  	if err != nil {
  		return nil, err
 diff --git a/protocol/tun/inbound.go b/protocol/tun/inbound.go
-index f0567b1c703489bf3cf25baf706b01e2c9fa53fe..56f9cfd905074a27347fdbd3d7f1cf03974f0928 100644
+index 86d56d8ad18132e30ff84066abe8bf558eb09ffd..91587306561627f5664c6081521217f240076f32 100644
 --- a/protocol/tun/inbound.go
 +++ b/protocol/tun/inbound.go
 @@ -27,6 +27,8 @@ import (
@@ -8202,7 +8208,7 @@ index f0567b1c703489bf3cf25baf706b01e2c9fa53fe..56f9cfd905074a27347fdbd3d7f1cf03
  func uidToRange(uidList badoption.Listable[uint32]) []ranges.Range[uint32] {
  	return common.Map(uidList, func(uid uint32) ranges.Range[uint32] {
  		return ranges.NewSingle(uid)
-@@ -338,7 +351,7 @@ func (t *Inbound) Start(stage adapter.StartStage, scope *adapter.Scope) error {
+@@ -337,7 +350,7 @@ func (t *Inbound) Start(stage adapter.StartStage, scope *adapter.Scope) error {
  			for _, outbound := range outboundManager.Outbounds() {
  				if flowOutbound, isFlowOutbound := outbound.(adapter.FlowOutbound); isFlowOutbound && flowOutbound.PreMatchFlow(N.NetworkTCP, netip.Addr{}) == adapter.PreMatchFlow {
  					if C.IsLinux {
@@ -8211,16 +8217,7 @@ index f0567b1c703489bf3cf25baf706b01e2c9fa53fe..56f9cfd905074a27347fdbd3d7f1cf03
  					} else {
  						t.tunOptions.EXP_MultiPendingPackets = true
  					}
-@@ -348,7 +361,7 @@ func (t *Inbound) Start(stage adapter.StartStage, scope *adapter.Scope) error {
- 			for _, endpoint := range endpointManager.Endpoints() {
- 				if flowOutbound, isFlowOutbound := endpoint.(adapter.FlowOutbound); isFlowOutbound && flowOutbound.PreMatchFlow(N.NetworkTCP, netip.Addr{}) == adapter.PreMatchFlow {
- 					if C.IsLinux {
--						t.tunOptions.GSO = true
-+						t.tunOptions.GSO = shouldEnableLinuxTUNGSO(t.stack, t.tunOptions.MTU)
- 					} else {
- 						t.tunOptions.EXP_MultiPendingPackets = true
- 					}
-@@ -500,6 +513,7 @@ func (t *Inbound) Start(stage adapter.StartStage, scope *adapter.Scope) error {
+@@ -489,6 +502,7 @@ func (t *Inbound) Start(stage adapter.StartStage, scope *adapter.Scope) error {
  		if err != nil {
  			return E.Cause(err, "starting TUN interface")
  		}

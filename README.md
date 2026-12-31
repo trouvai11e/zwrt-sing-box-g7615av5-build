@@ -6,7 +6,7 @@
 
 ## 针对 ZX279133 的 sing-box 优化
 
-本仓从 [sing-box 1.14.12](https://github.com/SagerNet/sing-box/tree/68c269c0f816ab3740a29f8531ba544e56694506) 构建 ARM64 静态程序，应用 [ZXSEC 补丁](patches/sing-box/0001-zxsec.patch)。正式固件内置这份程序和官方离线 Dashboard。单独下载的内核与同一次完整构建使用相同的二进制文件。
+本仓从 [sing-box 1.14.13](https://github.com/SagerNet/sing-box/tree/e154af25aba0511eb2d8efd89178c5e2ed619007) 构建 ARM64 静态程序，应用 [ZXSEC 补丁](patches/sing-box/0001-zxsec.patch)。正式固件内置这份程序和官方离线 Dashboard。单独下载的内核与同一次完整构建使用相同的二进制文件。
 
 | 处理环节 | G7615AV5 上的行为 |
 | --- | --- |
@@ -65,12 +65,24 @@ CONFIG_PACKAGE_luci-i18n-ttyd-zh-cn=y
 - 检查器核对设备标识 `zte,g7615av5`、发布状态、附件来源、大小与 GitHub 返回的 SHA-256。提交安装前重新检查在线记录与本地文件，并运行 `sysupgrade --test`。如果网络不可用、正式版被撤回或校验失败，停止升级。
 - 首次启动默认 Argon，保留 Design 和 Bootstrap。保留配置升级沿用已选主题。网页终端默认使用 LAN 和系统登录，请先配置管理密码。
 
+## 从旧版 ZWRT 全新迁移
+
+已运行 `trouvai11e/zwrt-g7615av5-build` 的带 Wi-Fi 版 G7615AV5 可按以下步骤准备。全新升级会丢弃旧配置和自行安装的软件，保留引导程序和无线校准数据。
+
+1. 先将旧配置、私人节点和规则另存到电脑，备好旧固件和恢复方法。核对 `cat /tmp/sysinfo/board_name` 为 `zte,g7615av5`，确认机型和闪存布局匹配。
+2. 下载本仓同一次 `full` 构建的 `sysupgrade.bin`，对照 `SHA256SUMS` 核对 SHA-256。不要刷入救援用的 `initramfs.itb` 或独立 sing-box 压缩包。
+3. 断开上联，电脑用网线直连 LAN2–4 中的一个。在旧 LuCI 的「系统 → 备份与升级」上传镜像，取消勾选「保留配置」。遇到兼容性或校验错误就停止，切勿强刷。刷写期间保持供电，重启后让电脑重新获取地址。
+4. 按下节设置管理密码和无线加密，再接入现网。只手动迁移需要的设置，避免整包恢复旧备份带回旧版网络、Prism 和启动脚本。
+
 ## 首次启动
 
+**先保护管理入口。** 本仓沿用 ZWRT 的[主机名](https://github.com/fxfall/ZWRT/blob/c30d78536dc16669bb247e85bb5248e023d63c21/package/base-files/files/bin/config_generate#L316) `ZWRT`，`root` 初始无密码。未指定板级无线配置时，[无线脚本](https://github.com/fxfall/ZWRT/blob/c30d78536dc16669bb247e85bb5248e023d63c21/package/network/config/wifi-scripts/files/lib/wifi/mac80211.uc#L86-L124) 默认启用开放的 `ZWRT-2G` 和 `ZWRT-5G`。断开上联仍可通过无线访问 LAN。首次开机请确保无线环境可信，立即在 LuCI 设置管理密码，并为两个频段设置强密码和 WPA2/WPA3 加密或禁用无线。
+
 - LAN1（2.5G）作为 DHCP WAN。其余 LAN 口接入下游网络，默认网关和管理地址为 `192.168.10.1/24`。上游网络不能与此网段重叠。
+- LAN 默认提供 DHCPv4。若用单臂旁路由，在接入主路由前先将 LAN 地址改为主网段内未占用且不在 DHCP 地址池中的静态地址，网关和 DNS 指向主路由，关闭本机 LAN 的 DHCP 服务。通过 LAN 接入，按需将客户端网关指向旁路由。
 - 保留 IPv6 内核功能，默认不启用 WAN6、前缀分配、RA、DHCPv6 和 NDP 代理。PON 沿用 ZWRT 默认行为。
 - 正式固件内置特制 sing-box 与离线官方 Dashboard。Prism 保留，默认关闭。救援环境保留上游网络和恢复工具，不装入正式代理。
-- 首刷没有私人节点。没有有效的 `/etc/sb-data/profile.json` 时仍按普通路由工作。原生 API、访问控制和有效配置就绪后，默认面板地址为 `http://192.168.10.1:9095/dashboard/`。不要把密钥放在链接里。
+- 首刷没有私人节点。没有有效的 `/etc/sb-data/profile.json` 时仍按普通路由工作。原生 API、访问控制和有效配置就绪后，默认面板地址为 `http://192.168.10.1:9095/dashboard/`。修改 LAN 地址后，同步调整配置中的 API 监听地址和 [9095 端口访问规则](files/etc/nftables.d/70-sb-dashboard.nft) 中的源网段与目标地址。不要把密钥放在链接里。
 - 保留配置升级会沿用已有网络，不能据此假定管理 IP 已改变。首次迁移前检查旧 Prism 的自启、配置、DNS 与路由冲突，参见 [运行与回退](docs/operations.md)。
 
 ## 在 Ubuntu 24.04 构建
@@ -96,7 +108,7 @@ cargo run --locked --release -- build full
 
 ## 上游与许可
 
-- [sing-box](https://github.com/SagerNet/sing-box/tree/68c269c0f816ab3740a29f8531ba544e56694506) 和 [定制内核许可](licenses/sing-box.txt)。保留补丁中的原始版权与 SPDX 信息。
+- [sing-box](https://github.com/SagerNet/sing-box/tree/e154af25aba0511eb2d8efd89178c5e2ed619007) 和 [定制内核许可](licenses/sing-box.txt)。保留补丁中的原始版权与 SPDX 信息。
 - [ZWRT](https://github.com/fxfall/ZWRT/tree/c30d78536dc16669bb247e85bb5248e023d63c21) 和其中的 Prism、OpenWrt 组件依各自许可证分发。
 - [官方 Dashboard](https://github.com/SagerNet/sing-box-dashboard/tree/32dbf1c247447a3bfd972c9f545c661ae12e7e56) 的静态资源与 licenses 目录一同打包。
 - ZWRT 的 NNP 微码另有[非商业分发条款](https://github.com/fxfall/ZWRT/blob/c30d78536dc16669bb247e85bb5248e023d63c21/package/firmware/zte/LICENSE.nnp-firmware)。保留原二进制、配套清单和声明。该提交的 zx279133 子目录与顶层 SHA256SUMS 记录不一致，构建以顶层记录和实际微码比对。公开发布前应核对所有组件的源码、声明和分发义务。

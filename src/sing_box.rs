@@ -67,7 +67,7 @@ pub(crate) fn prepare(
             && output(zig.arg("version"), "zig version")? == v.zig.version,
         "toolchain version mismatch"
     );
-    let version = format!("1.14.12-zxsec-{}", &id.0[..12]);
+    let version = format!("1.14.13-zxsec-{}", &id.0[..12]);
     let tags = include_str!("../configs/tags").trim();
     let elf = tmp.join("unpacked");
     if from.is_none() {

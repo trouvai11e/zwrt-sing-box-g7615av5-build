@@ -29,5 +29,5 @@ call
 grep -aiq 'grpc-status: *16' "$work/response"
 call -H 'Authorization: Bearer fixture-only'
 grep -aiq 'grpc-status: *0' "$work/response"
-grep -aq '1.14.12-zxsec-' "$work/response"
+grep -aFq '1.14.13-zxsec-' "$work/response"
 echo 'PASS Dashboard static files, GetVersion unauthenticated and authenticated'
