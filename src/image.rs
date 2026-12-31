@@ -267,6 +267,44 @@ fn console(list: &str) -> Result<()> {
 mod tests {
     use super::*;
     #[test]
+    fn fit_checks_default_references() -> Result<()> {
+        let d = tempfile::tempdir()?;
+        execute(
+            Command::new("bash").arg("tests/fit.sh").arg(d.path()),
+            "FIT fixture",
+        )?;
+        for rescue in [false, true] {
+            let good = d
+                .path()
+                .join(if rescue { "rescue.itb" } else { "upgrade.itb" });
+            fit(&good, tempfile::tempdir()?.path(), rescue)?;
+            for (node, key, value) in [
+                ("/configurations", "default", "absent"),
+                ("/configurations", "default", "boot "),
+                ("/configurations/boot", "kernel", "absent"),
+                ("/configurations/boot", "kernel", "linux "),
+                ("/configurations/boot", "fdt", "linux"),
+                ("/configurations/boot", "ramdisk", "absent"),
+            ] {
+                let bad = d.path().join("broken.itb");
+                fs::copy(&good, &bad)?;
+                execute(
+                    Command::new("fdtput")
+                        .args(["-t", "s"])
+                        .arg(&bad)
+                        .args([node, key, value]),
+                    "change FIT reference",
+                )?;
+                assert!(
+                    fit(&bad, tempfile::tempdir()?.path(), rescue).is_err(),
+                    "{key}={value}"
+                );
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
     fn device_list() {
         let valid = "crw------- root/root 5,  1 2026-12-31 13:35 squashfs-root/dev/console";
         assert!(console(valid).is_ok());

@@ -185,6 +185,14 @@ pub(crate) fn prepare(tmp: &Path, core: &VerifiedCore, v: &Versions) -> Result<I
         )?;
     }
     execute(
+        Command::new("node").arg("tests/prism-diag.cjs").arg(
+            tree.join(
+                "package/fxfall/luci-app-prism/htdocs/luci-static/resources/view/prism/diag.js",
+            ),
+        ),
+        "Prism diagnostics",
+    )?;
+    execute(
         Command::new("sh")
             .arg("tests/dashboard.sh")
             .arg(core.bin())

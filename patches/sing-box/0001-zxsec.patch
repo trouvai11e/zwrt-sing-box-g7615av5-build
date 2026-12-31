@@ -3410,22 +3410,24 @@ index 0000000000000000000000000000000000000000..62c22180222147848e63b0afb3fb71e9
 +}
 diff --git a/common/zxsec/direct_offload_test.go b/common/zxsec/direct_offload_test.go
 new file mode 100644
-index 0000000000000000000000000000000000000000..065c6fbf7f360b979cb8898ae9e31b9c1ed78471
+index 0000000000000000000000000000000000000000..0c936a81a9fd1ef6e7907230aa04601252b2646e
 --- /dev/null
 +++ b/common/zxsec/direct_offload_test.go
-@@ -0,0 +1,721 @@
+@@ -0,0 +1,786 @@
 +// SPDX-License-Identifier: MIT
 +package zxsec
 +
 +import (
 +	"context"
 +	"encoding/binary"
++	"encoding/json"
 +	"fmt"
 +	"net"
 +	"net/netip"
 +	"sync"
 +	"syscall"
 +	"testing"
++	"testing/synctest"
 +	"time"
 +
 +	"github.com/mdlayher/netlink"
@@ -4135,6 +4137,69 @@ index 0000000000000000000000000000000000000000..065c6fbf7f360b979cb8898ae9e31b9c
 +		t.Fatalf("expected NPU tun_direct_ht TTL=%ds for %s, got %d", npuDirectHTTimeoutSec, ip6, ttl6)
 +	}
 +}
++
++func TestNativeNPUReportsSubmissions(t *testing.T) {
++	t.Setenv("SINGBOX_NO_PRISM_NFT", "1")
++	synctest.Test(t, func(t *testing.T) {
++		dev := &mockNPUDirectTransport{}
++		m := newDualDirectOffloadManager(true, directOffloadRefreshTTL, nil, func() (npuBatchTransport, error) { return dev, nil })
++		defer m.stop()
++		ip := netip.MustParseAddr("8.8.8.8")
++		m.record("tun", false, 1, true, ip, netip.MustParseAddr("2606:4700:4700::1111"))
++		synctest.Wait()
++		time.Sleep(directOffloadRefreshTTL)
++		m.record("tun", false, 1, true, ip)
++		synctest.Wait()
++		require.Len(t, dev.pushed, 2)
++		data, err := json.Marshal(m.snapshot())
++		require.NoError(t, err)
++		var fields map[string]any
++		require.NoError(t, json.Unmarshal(data, &fields))
++		require.Equal(t, 0.0, fields["npu_elements_synced"])
++		require.Equal(t, 3.0, fields["npu_elements_submitted"])
++		require.Equal(t, 0.0, fields["elements_synced"])
++	})
++}
++
++func TestNativeNPURetry(t *testing.T) {
++	t.Setenv("SINGBOX_NO_PRISM_NFT", "1")
++	for _, failure := range []string{"open", "submit"} {
++		t.Run(failure, func(t *testing.T) {
++			synctest.Test(t, func(t *testing.T) {
++				dev := &mockNPUDirectTransport{}
++				attempts := 0
++				m := newDualDirectOffloadManager(true, directOffloadRefreshTTL, nil, func() (npuBatchTransport, error) {
++					attempts++
++					if attempts == 1 {
++						if failure == "open" {
++							return nil, syscall.ENODEV
++						}
++						return &mockNPUDirectTransport{failErr: syscall.EIO}, nil
++					}
++					return dev, nil
++				})
++				defer m.stop()
++				ip4 := netip.MustParseAddr("8.8.8.8")
++				ip6 := netip.MustParseAddr("2606:4700:4700::1111")
++				m.record("tun", false, 1, true, ip4)
++				synctest.Wait()
++				require.Equal(t, uint64(1), m.snapshot().NPUIoctlErrors)
++				time.Sleep(time.Second)
++				m.record("tun", false, 1, true, ip6)
++				synctest.Wait()
++				require.Equal(t, 1, attempts)
++				time.Sleep(2 * time.Second)
++				m.record("tun", false, 1, true, ip4, ip6)
++				synctest.Wait()
++				require.Contains(t, dev.pushed, ip4)
++				require.Contains(t, dev.pushed, ip6)
++				m.record("tun", false, 1, true, ip4, ip6)
++				synctest.Wait()
++				require.Equal(t, uint64(2), m.snapshot().DedupSkipped)
++			})
++		})
++	}
++}
 diff --git a/common/zxsec/direct_scope_test.go b/common/zxsec/direct_scope_test.go
 new file mode 100644
 index 0000000000000000000000000000000000000000..3b53b91780bcc31e1dfe718893294e5ce827f6a7
@@ -4719,6 +4784,39 @@ index 0000000000000000000000000000000000000000..e18a7aa1f44c88278ac854adf5c26ee3
 +		HeapSysKiB:    ms.HeapSys / 1024,
 +	}
 +}
+diff --git a/common/zxsec/memtune_test.go b/common/zxsec/memtune_test.go
+new file mode 100644
+index 0000000000000000000000000000000000000000..47273393dc7011fca6211b565deb360db520399d
+--- /dev/null
++++ b/common/zxsec/memtune_test.go
+@@ -0,0 +1,27 @@
++// SPDX-License-Identifier: MIT
++package zxsec
++
++import (
++	"runtime/debug"
++	"sync"
++	"testing"
++)
++
++func TestConcurrentMemoryStatsPreserveGC(t *testing.T) {
++	defer debug.SetGCPercent(debug.SetGCPercent(50))
++	for _, target := range []int{50, -1} {
++		debug.SetGCPercent(target)
++		var group sync.WaitGroup
++		for range 8 {
++			group.Go(func() {
++				if got := currentZXSecMemoryStats().GCPercent; got != target {
++					t.Errorf("snapshot GC percent = %d, want %d", got, target)
++				}
++			})
++		}
++		group.Wait()
++		if got := debug.SetGCPercent(target); got != target {
++			t.Errorf("process GC percent = %d, want %d", got, target)
++		}
++	}
++}
 diff --git a/common/zxsec/other.go b/common/zxsec/other.go
 new file mode 100644
 index 0000000000000000000000000000000000000000..996aede359e81f5351fe1acabfdc4a60c9360a8a
@@ -4747,6 +4845,16 @@ index 0000000000000000000000000000000000000000..996aede359e81f5351fe1acabfdc4a60
 +func readSystemMemTotalKiB() uint64 {
 +	return 0
 +}
+diff --git a/common/zxsec/ss_export_test.go b/common/zxsec/ss_export_test.go
+new file mode 100644
+index 0000000000000000000000000000000000000000..034c30e9a18a15b1ae12655a0859785998f3e330
+--- /dev/null
++++ b/common/zxsec/ss_export_test.go
+@@ -0,0 +1,4 @@
++// SPDX-License-Identifier: MIT
++package zxsec
++
++var RawConnForTest = extractRawConn
 diff --git a/common/zxsec/ss_fastpath.go b/common/zxsec/ss_fastpath.go
 new file mode 100644
 index 0000000000000000000000000000000000000000..28e89d9dbcae29b93461112e68fa4e4e9937251f
@@ -5057,6 +5165,67 @@ index 0000000000000000000000000000000000000000..28e89d9dbcae29b93461112e68fa4e4e
 +		buffer.Extend(n)
 +	}
 +	return err
++}
+diff --git a/common/zxsec/ss_websocket_test.go b/common/zxsec/ss_websocket_test.go
+new file mode 100644
+index 0000000000000000000000000000000000000000..82de799115053ab8bed8cfd833caf5466374aa3a
+--- /dev/null
++++ b/common/zxsec/ss_websocket_test.go
+@@ -0,0 +1,55 @@
++// SPDX-License-Identifier: MIT
++package zxsec_test
++
++import (
++	"crypto/aes"
++	"crypto/cipher"
++	"net"
++	"testing"
++	"time"
++
++	"github.com/sagernet/sing-box/common/zxsec"
++	"github.com/sagernet/sing-box/transport/v2raywebsocket"
++	N "github.com/sagernet/sing/common/network"
++	"github.com/sagernet/ws"
++	"github.com/stretchr/testify/require"
++	"zte/zx279133sec"
++)
++
++func TestSSWebsocketFrames(t *testing.T) {
++	listener, err := net.Listen("tcp4", "127.0.0.1:0")
++	require.NoError(t, err)
++	defer listener.Close()
++	client, err := net.Dial("tcp4", listener.Addr().String())
++	require.NoError(t, err)
++	defer client.Close()
++	server, err := listener.Accept()
++	require.NoError(t, err)
++	defer server.Close()
++	deadline := time.Now().Add(5 * time.Second)
++	require.NoError(t, client.SetDeadline(deadline))
++	require.NoError(t, server.SetDeadline(deadline))
++	require.NotNil(t, zxsec.RawConnForTest(client))
++	sender := v2raywebsocket.NewConn(client, nil, ws.StateClientSide)
++	receiver := v2raywebsocket.NewConn(server, nil, ws.StateServerSide)
++	txRaw, rxRaw := zxsec.RawConnForTest(N.UnwrapWriter(sender)), zxsec.RawConnForTest(N.UnwrapReader(receiver))
++	require.Nil(t, txRaw, "raw writes bypass WebSocket framing")
++	require.Nil(t, rxRaw, "raw reads bypass WebSocket framing")
++
++	block, err := aes.NewCipher(make([]byte, 16))
++	require.NoError(t, err)
++	aead, err := cipher.NewGCM(block)
++	require.NoError(t, err)
++	writer := zx279133sec.NewSSArenaWriter(aead, 16383)
++	reader := zx279133sec.NewSSArenaReader(aead, 16383)
++	tx, rx := make([]byte, 12), make([]byte, 12)
++	for _, payload := range []string{"first", "second"} {
++		n, err := writer.WriteChunks(tx, []byte(payload), sender, txRaw)
++		require.NoError(t, err)
++		require.Equal(t, len(payload), n)
++		got := make([]byte, n)
++		n, err = reader.ReadInto(rx, got, receiver, rxRaw)
++		require.NoError(t, err)
++		require.Equal(t, payload, string(got[:n]))
++	}
 +}
 diff --git a/common/zxsec/state.go b/common/zxsec/state.go
 new file mode 100644
@@ -10828,10 +10997,10 @@ index 0000000000000000000000000000000000000000..5835bc98a03f1002958031b971e07bfe
 +}
 diff --git a/third_party/go-zx279133-sec/hw_gcm_large_linux.go b/third_party/go-zx279133-sec/hw_gcm_large_linux.go
 new file mode 100644
-index 0000000000000000000000000000000000000000..3012add3cca30ff18bc724841ee13bb70092cd40
+index 0000000000000000000000000000000000000000..0d1a116bd448be29334944127d992419e7f4b06b
 --- /dev/null
 +++ b/third_party/go-zx279133-sec/hw_gcm_large_linux.go
-@@ -0,0 +1,247 @@
+@@ -0,0 +1,254 @@
 +//go:build linux
 +
 +// SPDX-License-Identifier: MIT
@@ -11007,6 +11176,13 @@ index 0000000000000000000000000000000000000000..3012add3cca30ff18bc724841ee13bb7
 +		return false
 +	}
 +	defer dev.ReleaseSlot(slotOff)
++	return h.ctrChunks(slotOff, slotBuf, nonce, src, dst, func(op Op) (int32, error) {
++		err := dev.SubmitOne(&op)
++		return op.Status, err
++	})
++}
++
++func (h *gcmLargeHelper) ctrChunks(slotOff uint32, slotBuf, nonce, src, dst []byte, submit func(Op) (int32, error)) bool {
 +
 +	const chunkCap = 32768
 +	var iv [16]byte
@@ -11030,7 +11206,7 @@ index 0000000000000000000000000000000000000000..3012add3cca30ff18bc724841ee13bb7
 +		op.DataOff = slotOff
 +		op.PayloadLen = uint32(hwLen)
 +		op.IV = iv
-+		if err := dev.SubmitOne(&op); err != nil || op.Status != 0 {
++		if status, err := submit(op); err != nil || status != 0 {
 +			return false
 +		}
 +		copy(dst[off:off+n], slotBuf[:n])
@@ -11078,6 +11254,69 @@ index 0000000000000000000000000000000000000000..3012add3cca30ff18bc724841ee13bb7
 +	}
 +	sdkStats.aesGCM.rx.recordHW(pLen)
 +	return ret, true, nil
++}
+diff --git a/third_party/go-zx279133-sec/hw_gcm_large_linux_test.go b/third_party/go-zx279133-sec/hw_gcm_large_linux_test.go
+new file mode 100644
+index 0000000000000000000000000000000000000000..580847bb7e68ae8da965a9d69a4d1dcf84219cf8
+--- /dev/null
++++ b/third_party/go-zx279133-sec/hw_gcm_large_linux_test.go
+@@ -0,0 +1,57 @@
++// SPDX-License-Identifier: MIT
++package zx279133sec
++
++import (
++	"bytes"
++	"crypto/aes"
++	"crypto/cipher"
++	"syscall"
++	"testing"
++)
++
++func TestLargeFrameInPlace(t *testing.T) {
++	block, err := aes.NewCipher(make([]byte, 16))
++	if err != nil {
++		t.Fatal(err)
++	}
++	sw, err := cipher.NewGCM(block)
++	if err != nil {
++		t.Fatal(err)
++	}
++	nonce := make([]byte, sw.NonceSize())
++	plaintext := bytes.Repeat([]byte{0x3f}, 65535)
++	sealed := sw.Seal(nil, nonce, plaintext, nil)
++	slot := make([]byte, DefaultSlotSize)
++
++	for _, busy := range []bool{true, false} {
++		data := bytes.Clone(sealed)
++		input := data[:len(plaintext)]
++		calls := 0
++		submit := func(op Op) (int32, error) {
++			calls++
++			if busy && calls == 2 {
++				return 0, syscall.EBUSY
++			}
++			chunk := slot[op.DataOff : op.DataOff+op.PayloadLen]
++			cipher.NewCTR(block, op.IV[:]).XORKeyStream(chunk, chunk)
++			return 0, nil
++		}
++		var helper gcmLargeHelper
++		ok := helper.ctrChunks(0, slot, nonce, input, input, submit)
++		if calls != 2 || ok == busy {
++			t.Fatalf("busy=%v, calls=%d, success=%v", busy, calls, ok)
++		}
++		if busy {
++			if !bytes.Equal(data, sealed) {
++				t.Error("second submission failed after overwriting the input")
++			}
++			input, err = sw.Open(data[:0], nonce, data, nil)
++			if err != nil {
++				t.Fatalf("software fallback: %v", err)
++			}
++		}
++		if !bytes.Equal(input, plaintext) {
++			t.Fatalf("busy=%v: data differs from original payload", busy)
++		}
++	}
 +}
 diff --git a/third_party/go-zx279133-sec/ktls_linux.go b/third_party/go-zx279133-sec/ktls_linux.go
 new file mode 100644
