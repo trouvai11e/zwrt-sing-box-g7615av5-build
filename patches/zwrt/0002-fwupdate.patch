@@ -386,9 +386,27 @@ index 1d9caeb..e43c49a 100755
  	if (sha256(IMAGE) != st.sha256)
  		return 'The downloaded image has changed since it was verified';
 diff --git a/package/utils/luci-app-fwupdate/htdocs/luci-static/resources/view/system/fwupdate.js b/package/utils/luci-app-fwupdate/htdocs/luci-static/resources/view/system/fwupdate.js
-index 32594c3..1d541df 100644
+index 32594c3..f8b2341 100644
 --- a/package/utils/luci-app-fwupdate/htdocs/luci-static/resources/view/system/fwupdate.js
 +++ b/package/utils/luci-app-fwupdate/htdocs/luci-static/resources/view/system/fwupdate.js
+@@ -112,7 +112,7 @@ return view.extend({
+ 		var keep = E('input', { 'type': 'checkbox', 'checked': true });
+ 
+ 		ui.showModal(_('Install firmware %s').format(img.parsed.revision), [
+-			E('p', _('The router downloads %s (%1024.2mB) from GitHub, checks its SHA-256 against the release and installs it into the other firmware slot. It then restarts into the new firmware. Do not switch the router off while it does this.').format(img.name, img.size)),
++			E('p', _('The router downloads %s (%1024.2mB) from GitHub, checks its SHA-256 against the release and installs it using sysupgrade. It then restarts into the new firmware. Do not switch the router off while it does this.').format(img.name, img.size)),
+ 			E('p', E('label', {}, [ keep, ' ', _('Keep settings and retain the current configuration') ])),
+ 			E('div', { 'class': 'button-row' }, [
+ 				E('button', { 'type': 'button', 'class': 'btn cbi-button cbi-button-neutral', 'click': ui.hideModal }, _('Cancel')),
+@@ -203,7 +203,7 @@ return view.extend({
+ 		var img = rel && rel.image;
+ 		var fw = st.firmware || {};
+ 		var rows = [
+-			[ _('Running firmware'), fw.description || fw.revision || '–' ],
++			[ _('Running firmware'), fw.revision || fw.description || '–' ],
+ 			[ _('Device model'), st.model || '–' ],
+ 			[ _('Last check'), st.checked ? formatTime(st.checked) : _('never') ]
+ 		];
 @@ -268,7 +268,7 @@ return view.extend({
  		var m, s, o;
  
@@ -416,3 +434,32 @@ index 32594c3..1d541df 100644
  		o = s.option(form.Value, 'proxy', _('Proxy'),
  			_('HTTP proxy for the check and the download.'));
  		o.placeholder = 'http://192.168.5.2:7890';
+diff --git a/package/utils/luci-app-fwupdate/po/templates/fwupdate.pot b/package/utils/luci-app-fwupdate/po/templates/fwupdate.pot
+index c79eea1..1a90935 100644
+--- a/package/utils/luci-app-fwupdate/po/templates/fwupdate.pot
++++ b/package/utils/luci-app-fwupdate/po/templates/fwupdate.pot
+@@ -202,7 +202,7 @@ msgstr ""
+ #: htdocs/luci-static/resources/view/system/fwupdate.js:112
+ msgid ""
+ "The router downloads %s (%1024.2mB) from GitHub, checks its SHA-256 against "
+-"the release and installs it into the other firmware slot. It then restarts "
++"the release and installs it using sysupgrade. It then restarts "
+ "into the new firmware. Do not switch the router off while it does this."
+ msgstr ""
+ 
+diff --git a/package/utils/luci-app-fwupdate/po/zh_Hans/fwupdate.po b/package/utils/luci-app-fwupdate/po/zh_Hans/fwupdate.po
+index 2160356..aed05bd 100644
+--- a/package/utils/luci-app-fwupdate/po/zh_Hans/fwupdate.po
++++ b/package/utils/luci-app-fwupdate/po/zh_Hans/fwupdate.po
+@@ -213,9 +213,9 @@ msgstr "本固件的版本号未知，无法与最新发布比较。"
+ #: htdocs/luci-static/resources/view/system/fwupdate.js:112
+ msgid ""
+ "The router downloads %s (%1024.2mB) from GitHub, checks its SHA-256 against "
+-"the release and installs it into the other firmware slot. It then restarts "
++"the release and installs it using sysupgrade. It then restarts "
+ "into the new firmware. Do not switch the router off while it does this."
+-msgstr "路由器会从 GitHub 下载 %s（%1024.2mB），按发布页的 SHA-256 校验后写入另一个固件槽位，然后重启进入新固件。期间请不要断电。"
++msgstr "路由器会从 GitHub 下载 %s（%1024.2mB），按发布页的 SHA-256 校验并通过机型检查后使用 sysupgrade 安装，然后重启进入新固件。期间请不要断电。"
+ 
+ #: htdocs/luci-static/resources/view/system/fwupdate.js:262
+ msgid ""
