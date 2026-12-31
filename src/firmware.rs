@@ -174,7 +174,11 @@ pub(crate) fn prepare(tmp: &Path, core: &VerifiedCore, v: &Versions) -> Result<I
     fs::copy(unique(&bin, "-initramfs.itb")?, &rescue)?;
     image::rescue(&rescue, tmp)?;
     // Keep a separate upstream recovery image before applying the normal rootfs.
-    for name in ["0001-prism.patch", "0002-fwupdate.patch"] {
+    for name in [
+        "0001-prism.patch",
+        "0002-fwupdate.patch",
+        "0003-wireless.patch",
+    ] {
         let patch = env::current_dir()?.join("patches/zwrt").join(name);
         execute(
             Command::new("git")
@@ -184,6 +188,14 @@ pub(crate) fn prepare(tmp: &Path, core: &VerifiedCore, v: &Versions) -> Result<I
             name,
         )?;
     }
+    execute(
+        Command::new("node").arg("tests/prism-diag.cjs").arg(
+            tree.join(
+                "package/fxfall/luci-app-prism/htdocs/luci-static/resources/view/prism/diag.js",
+            ),
+        ),
+        "Prism diagnostics",
+    )?;
     execute(
         Command::new("sh")
             .arg("tests/dashboard.sh")

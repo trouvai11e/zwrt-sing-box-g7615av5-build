@@ -1,12 +1,32 @@
 diff --git a/common/zxsec/direct_offload.go b/common/zxsec/direct_offload.go
-index dae6435b2a210fb0c433cfc5589d4065d94b073d..c0d50502b5793cb4f5910127942b4bf53f1e7f51 100644
+index 577bddb988086e20dd34911d96b728e13db4cfd6..4b2dd8657ad1d155590a830d0a963d3502ec73fe 100644
 --- a/common/zxsec/direct_offload.go
 +++ b/common/zxsec/direct_offload.go
-@@ -647,6 +647,10 @@ func (m *directOffloadManager) runWorker() {
+@@ -537,6 +537,7 @@ func (m *directOffloadManager) runWorker() {
+ 
+ 		now := m.nowFn()
+ 
++		npuSubmitted := false
+ 		if m.openNPU != nil && (npuBackoffUntil.IsZero() || !now.Before(npuBackoffUntil)) {
+ 			if npuConn == nil {
+ 				c, err := m.openNPU()
+@@ -562,6 +563,7 @@ func (m *directOffloadManager) runWorker() {
+ 						npuConn = nil
+ 						npuBackoffUntil = now.Add(directOffloadBackoffMissing)
+ 					} else {
++						npuSubmitted = true
+ 						m.npuBatchesSent.Add(1)
+ 						m.npuSubmittedCount.Add(uint64(len(npuAddrs)))
+ 					}
+@@ -569,6 +571,14 @@ func (m *directOffloadManager) runWorker() {
  			}
  		}
  
 +		if isZXSecEnvFlagTrue("SINGBOX_NO_PRISM_NFT") {
++			if !npuSubmitted {
++				m.lru.clearPushStamp(v4Batch...)
++				m.lru.clearPushStamp(v6Batch...)
++			}
 +			continue
 +		}
 +
@@ -40,7 +60,7 @@ index d1629126fa4afe3944cde735b5a9f312184e8140..657d471daed24a1632586aa7693147ba
  	NPUCtlMagic   = uintptr('N') // 0x4e (FG-PRISM3-22 / FG-PRISM3-44)
  
 diff --git a/third_party/go-zx279133-sec/npu_tun_v2_linux.go b/third_party/go-zx279133-sec/npu_tun_v2_linux.go
-index 676146d1308dba77ed151d2827c1652dd1c8e7ef..b9586c719c18a383e139ff0e12f8df57500ad101 100644
+index e27e1ed45e77dbc450458ec9e4ab1916a11e4761..f39b53b4a28d2b82ed5ff02d37a08fdd1d634b0a 100644
 --- a/third_party/go-zx279133-sec/npu_tun_v2_linux.go
 +++ b/third_party/go-zx279133-sec/npu_tun_v2_linux.go
 @@ -10,13 +10,13 @@ import (

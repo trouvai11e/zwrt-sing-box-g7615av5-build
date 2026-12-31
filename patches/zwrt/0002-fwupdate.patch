@@ -17,10 +17,10 @@ index 542537f..5bad821 100644
 +	option repo 'trouvai11e/zwrt-sing-box-g7615av5-build'
 +	#option proxy 'http://192.168.10.2:7890'
 diff --git a/package/utils/fwupdate/files/fwupdate.uc b/package/utils/fwupdate/files/fwupdate.uc
-index 1d9caeb..e43c49a 100755
+index 1d9caeb..a9b6c28 100755
 --- a/package/utils/fwupdate/files/fwupdate.uc
 +++ b/package/utils/fwupdate/files/fwupdate.uc
-@@ -4,13 +4,8 @@
+@@ -4,20 +4,15 @@
  // Look for a newer firmware among the GitHub releases of this build and
  // install it.
  //
@@ -36,7 +36,22 @@ index 1d9caeb..e43c49a 100755
  //
  //   fwupdate status              what is known, as JSON
  //   fwupdate check               ask GitHub for the latest release for this model
-@@ -31,7 +26,7 @@ const STATE_DIR = '/tmp/fwupdate';
+-//   fwupdate download            fetch and verify the image of that release
++//   fwupdate download tag:size:sha256   fetch the confirmed image
+ //   fwupdate cancel              stop a running download
+-//   fwupdate verify              check the downloaded image before installing
+-//   fwupdate upgrade [-n]        install it (-n: do not keep the settings)
++//   fwupdate verify tag:size:sha256     check the downloaded image before installing
++//   fwupdate upgrade tag:size:sha256 [-n]   install it (-n: do not keep settings)
+ //   fwupdate ignore [revision]   do not announce this release (none: undo)
+ //   fwupdate daemon              check once a day (run by procd)
+ 
+@@ -27,11 +22,12 @@ let fs = require('fs');
+ let uci = require('uci');
+ let math = require('math');
+ 
++const PID = +split(fs.readfile('/proc/self/stat') || '', ' ')[0] || null;
+ const STATE_DIR = '/tmp/fwupdate';
  const CHECK_FILE = STATE_DIR + '/check.json';
  const DOWNLOAD_FILE = STATE_DIR + '/download.json';
  const IMAGE = STATE_DIR + '/firmware.bin';
@@ -45,7 +60,7 @@ index 1d9caeb..e43c49a 100755
  const MAX_RELEASES = 100;
  const CHECK_INTERVAL = 86400;
  const RETRY_INTERVAL = 3600;
-@@ -42,87 +37,25 @@ function config() {
+@@ -42,87 +38,25 @@ function config() {
  
  	return {
  		auto_check: s.auto_check != '0',
@@ -137,7 +152,18 @@ index 1d9caeb..e43c49a 100755
  }
  
  function read_json(path) {
-@@ -160,17 +93,18 @@ function running_firmware() {
+@@ -142,8 +76,8 @@ function read_json(path) {
+ // Write through a temporary file, so that a reader never sees half of it.
+ function write_json(path, data) {
+ 	fs.mkdir(STATE_DIR);
+-	fs.writefile(path + '.tmp', sprintf('%J\n', data));
+-	fs.rename(path + '.tmp', path);
++	let tmp = path + '.tmp.' + PID;
++	return fs.writefile(tmp, sprintf('%J\n', data)) && fs.rename(tmp, path);
+ }
+ 
+ function shell_quote(s) {
+@@ -160,17 +94,18 @@ function running_firmware() {
  			fw[m[1]] = m[2];
  	}
  
@@ -153,13 +179,14 @@ index 1d9caeb..e43c49a 100755
  
  // curl with the configured proxy; the last line it complains with is the error.
  function curl(cfg, args) {
- 	let errfile = STATE_DIR + '/curl.err';
+-	let errfile = STATE_DIR + '/curl.err';
 -	let argv = [ 'curl', '-fsS', '-L', '--stderr', errfile, '-A', 'fwupdate' ];
++	let errfile = STATE_DIR + '/curl.err.' + PID;
 +	let argv = [ 'curl', '-fsS', '-L', '--proto', '=https', '--proto-redir', '=https', '--stderr', errfile, '-A', 'fwupdate' ];
  
  	if (cfg.proxy)
  		push(argv, '-x', cfg.proxy);
-@@ -192,32 +126,34 @@ function curl(cfg, args) {
+@@ -192,32 +127,34 @@ function curl(cfg, args) {
  	return err;
  }
  
@@ -204,15 +231,16 @@ index 1d9caeb..e43c49a 100755
  }
  
  function fetch_releases(cfg) {
- 	let out = STATE_DIR + '/releases.json';
+-	let out = STATE_DIR + '/releases.json';
 -	let url = cfg.api_url || sprintf('https://api.github.com/repos/%s/releases?per_page=%d',
 -		cfg.repo, MAX_RELEASES);
++	let out = STATE_DIR + '/releases.json.' + PID;
 +	let url = sprintf('https://api.github.com/repos/%s/releases?per_page=%d',
 +		DEFAULT_REPO, MAX_RELEASES);
  	let err = curl(cfg, [ '--connect-timeout', '10', '--max-time', '20',
  		'-H', 'Accept: application/vnd.github+json', '-o', out, url ]);
  	let body = err ? null : read_json(out);
-@@ -230,30 +166,24 @@ function fetch_releases(cfg) {
+@@ -230,30 +167,24 @@ function fetch_releases(cfg) {
  	if (type(body) == 'array')
  		return { error: null, releases: body };
  
@@ -247,7 +275,7 @@ index 1d9caeb..e43c49a 100755
  		write_json(CHECK_FILE, result);
  
  		return result;
-@@ -268,10 +198,7 @@ function check() {
+@@ -268,10 +199,7 @@ function check() {
  		let best = null;
  
  		for (let rel in res.releases) {
@@ -259,7 +287,7 @@ index 1d9caeb..e43c49a 100755
  
  			if (!img || !img.parsed)
  				continue;
-@@ -280,7 +207,7 @@ function check() {
+@@ -280,7 +208,7 @@ function check() {
  				best = {
  					tag: rel.tag_name,
  					name: rel.name || rel.tag_name,
@@ -268,7 +296,7 @@ index 1d9caeb..e43c49a 100755
  					published: rel.published_at,
  					notes: rel.body,
  					image: img
-@@ -290,8 +217,7 @@ function check() {
+@@ -290,8 +218,7 @@ function check() {
  		if (best)
  			result.release = best;
  		else
@@ -278,7 +306,29 @@ index 1d9caeb..e43c49a 100755
  	}
  
  	write_json(CHECK_FILE, result);
-@@ -325,7 +251,7 @@ function download_state() {
+@@ -303,13 +230,20 @@ function process_alive(pid) {
+ 	return pid && fs.access(sprintf('/proc/%d', pid));
+ }
+ 
++function active_download(state) {
++	return state == 'checking' || state == 'downloading' || state == 'verifying';
++}
++
+ function download_state() {
+ 	let st = read_json(DOWNLOAD_FILE);
+ 
+ 	if (!st)
+ 		return { state: 'none' };
+ 
+-	if (st.state == 'downloading' || st.state == 'verifying') {
++	if (st.state == 'installing' && !process_alive(st.pid))
++		return { ...st, state: 'failed', error: '固件升级进程已中止，请重新检查。' };
++
++	if (active_download(st.state)) {
+ 		if (!process_alive(st.pid))
+ 			return { ...st, state: 'failed', error: 'The download stopped' };
+ 
+@@ -325,7 +259,7 @@ function download_state() {
  // What the overview and the update page show.
  function status() {
  	let cfg = config();
@@ -287,7 +337,7 @@ index 1d9caeb..e43c49a 100755
  	let fw = running_firmware();
  	let chk = read_json(CHECK_FILE);
  	let update = 'unknown';
-@@ -344,13 +270,12 @@ function status() {
+@@ -344,13 +278,12 @@ function status() {
  		else if (img.parsed.count < fw.parsed.count)
  			update = 'newer';
  		else
@@ -302,42 +352,51 @@ index 1d9caeb..e43c49a 100755
  		model: dev.display,
  		model_source: dev.source,
  		ignore: cfg.ignore,
-@@ -383,22 +308,39 @@ function sha256(path) {
+@@ -383,23 +316,49 @@ function sha256(path) {
  	return match(out, /^[0-9a-f]{64}/)?.[0];
  }
  
-+// Refresh the release before trusting a cached selection. Never silently
-+// substitute a new asset for the one the user confirmed in LuCI.
-+function confirmed_image() {
-+	let before = read_json(CHECK_FILE)?.release?.image;
+-function download() {
++function confirmed_image(confirmation) {
 +	let fw = running_firmware().parsed;
-+	if (!before || !fw)
++	if (!confirmation || !fw)
 +		return null;
 +
 +	let img = check().release?.image;
 +	if (!img || img.parsed.count <= fw.count ||
-+	    before.parsed?.revision !== img.parsed.revision ||
-+	    before.sha256 !== img.sha256 || before.size !== img.size)
++	    confirmation !== img.parsed.revision + ':' + img.size + ':' + img.sha256)
 +		return null;
 +
 +	return img;
 +}
 +
- function download() {
++function matches_download(st, img) {
++	return st.name === img.name && st.revision === img.parsed.revision &&
++		st.sha256 === img.sha256 && st.size === img.size && fs.stat(IMAGE)?.size === img.size;
++}
++
++function download(confirmation) {
  	let cfg = config();
 -	let dev = device_model(cfg);
 -	let img = read_json(CHECK_FILE)?.release?.image;
  	let cur = download_state();
  
- 	if (cur.state == 'downloading' || cur.state == 'verifying')
+-	if (cur.state == 'downloading' || cur.state == 'verifying')
++	if (active_download(cur.state))
  		return 'A download is already running';
  
 -	if (!img?.url || !img?.sha256)
 -		return 'The latest release has no image with a revision and a SHA-256 digest';
--
++	let task = {
++		state: 'checking',
++		pid: PID,
++		started: time()
++	};
++	write_json(DOWNLOAD_FILE, task);
+ 
 -	if (!model_matches(img.name, dev.keys, dev.source != 'manual'))
 -		return 'The release image does not match this device model';
-+	let img = confirmed_image();
++	let img = confirmed_image(confirmation);
 +	if (!img) {
 +		let err = '正式固件不可用或已变更，请重新检查并确认。';
 +		write_json(DOWNLOAD_FILE, { state: 'failed', error: err });
@@ -345,12 +404,31 @@ index 1d9caeb..e43c49a 100755
 +	}
  
 -	if (cur.state == 'ready' && cur.sha256 == img.sha256)
-+	if (cur.state == 'ready' && cur.revision === img.parsed.revision &&
-+	    cur.sha256 === img.sha256 && sha256(IMAGE) === img.sha256)
++	if (cur.state == 'ready' && matches_download(cur, img) && sha256(IMAGE) === img.sha256) {
++		write_json(DOWNLOAD_FILE, cur);
  		return null;
++	}
  
  	fs.unlink(IMAGE);
-@@ -431,13 +373,13 @@ function download() {
+ 	fs.unlink(IMAGE + '.part');
+@@ -416,28 +375,26 @@ function download() {
+ 		return err;
+ 	}
+ 
+-	// readfile runs in this process, so /proc/self is the download itself.
+ 	let st = {
++		...task,
+ 		state: 'downloading',
+-		pid: +split(fs.readfile('/proc/self/stat') || '', ' ')[0] || null,
+ 		revision: img.parsed.revision,
+ 		name: img.name,
+ 		size: img.size,
+-		sha256: img.sha256,
+-		started: time()
++		sha256: img.sha256
+ 	};
+ 
+ 	write_json(DOWNLOAD_FILE, st);
  
  	let err = curl(cfg, [ '--connect-timeout', '15', '--retry', '2',
  		'--speed-limit', '1024', '--speed-time', '60',
@@ -366,30 +444,176 @@ index 1d9caeb..e43c49a 100755
  			err = 'The SHA-256 of the downloaded image does not match the release';
  	}
  
-@@ -472,14 +414,15 @@ function cancel() {
+@@ -454,15 +411,27 @@ function download() {
+ 	return null;
+ }
  
- // The image must still be the one the release names, and sysupgrade must accept it.
- function verify() {
--	let dev = device_model(config());
++function lock_image(mode) {
++	fs.mkdir(STATE_DIR);
++	let lock = fs.open(STATE_DIR + '/image.lock', 'we');
++
++	return lock && lock.lock(mode) ? lock : null;
++}
++
+ function cancel() {
  	let st = download_state();
  
- 	if (st.state != 'ready')
+-	if (st.state != 'downloading' && st.state != 'verifying')
++	if (!active_download(st.state))
+ 		return 'No download is running';
+ 
+ 	// The rpcd plugin starts the download in a session of its own: stop curl too.
+-	if (system([ 'kill', '-TERM', '-' + st.pid ]) != 0)
+-		system([ 'kill', '-TERM', '' + st.pid ]);
++	if (system([ 'kill', '--', '-' + st.pid ]) != 0 &&
++	    system([ 'kill', '-TERM', '' + st.pid ]) != 0)
++		return 'The download could not be stopped';
++
++	let lock = lock_image('x');
++	if (!lock || read_json(DOWNLOAD_FILE)?.pid != st.pid)
++		return 'No download is running';
+ 
+ 	fs.unlink(IMAGE + '.part');
+ 	write_json(DOWNLOAD_FILE, { state: 'none' });
+@@ -471,15 +440,15 @@ function cancel() {
+ }
+ 
+ // The image must still be the one the release names, and sysupgrade must accept it.
+-function verify() {
+-	let dev = device_model(config());
++function verify(confirmation) {
+ 	let st = download_state();
+ 
+-	if (st.state != 'ready')
++	if (st.state != 'ready' && !(st.state == 'installing' && st.pid == PID))
  		return 'No downloaded image';
  
 -	if (st.name && !model_matches(st.name, dev.keys, dev.source != 'manual'))
 -		return 'The downloaded image does not match this device model';
-+	let img = confirmed_image();
-+	if (!img || st.name !== img.name || st.revision !== img.parsed.revision ||
-+	    st.sha256 !== img.sha256 || fs.stat(IMAGE)?.size !== img.size)
-+		return '当前正式固件与下载记录不一致，请重新检查。';
++	let img = confirmed_image(confirmation);
++	if (!img || !matches_download(st, img))
++		return '固件已变更或与下载记录不一致，请重新检查并确认。';
  
  	if (sha256(IMAGE) != st.sha256)
  		return 'The downloaded image has changed since it was verified';
+@@ -490,8 +459,8 @@ function verify() {
+ 	return null;
+ }
+ 
+-function upgrade(keep) {
+-	let err = verify();
++function upgrade(confirmation, keep) {
++	let err = verify(confirmation);
+ 
+ 	if (err)
+ 		return err;
+@@ -542,8 +511,18 @@ function daemon() {
+ 	}
+ }
+ 
++// rpcd waits on fd 3. Close it on exec so preflight tools cannot hold the pipe open.
++let reply = ARGV[0] == 'upgrade-rpc' ? fs.fdopen(3, 'we') : null;
++
++function respond(err) {
++	reply.write(sprintf('%J\n', { result: err ? 1 : 0, message: err || '' }));
++	reply.close();
++}
++
+ function result(err) {
+ 	if (err) {
++		if (reply)
++			respond(err);
+ 		warn(err, '\n');
+ 		exit(1);
+ 	}
+@@ -551,6 +530,13 @@ function result(err) {
+ 	exit(0);
+ }
+ 
++let image_lock;
++if (ARGV[0] == 'download' || ARGV[0] == 'verify' || ARGV[0] == 'upgrade' || ARGV[0] == 'upgrade-rpc') {
++	image_lock = lock_image('xn');
++	if (!image_lock)
++		result('固件正在下载或升级，请稍后重试。');
++}
++
+ switch (ARGV[0]) {
+ case 'status':
+ 	print(sprintf('%J\n', status()));
+@@ -564,16 +550,36 @@ case 'check': {
+ }
+ 
+ case 'download':
+-	result(download());
++	result(download(ARGV[1]));
+ 
+ case 'cancel':
+ 	result(cancel());
+ 
+ case 'verify':
+-	result(verify());
++	result(verify(ARGV[1]));
++
++case 'upgrade-rpc': {
++	if (!reply)
++		result('缺少升级回执通道。');
++
++	let err = verify(ARGV[1]);
++	if (err)
++		result(err);
++
++	let st = { ...download_state(), state: 'installing', pid: PID };
++	if (!write_json(DOWNLOAD_FILE, st))
++		result('无法记录升级状态，请稍后重试。');
++
++	respond(null);
++	sleep(2000);
++
++	err = upgrade(ARGV[1], ARGV[2] != '-n');
++	write_json(DOWNLOAD_FILE, { ...st, state: err ? 'failed' : 'installed', pid: null, error: err });
++	exit(err ? 1 : 0);
++}
+ 
+ case 'upgrade':
+-	result(upgrade(ARGV[1] != '-n'));
++	result(upgrade(ARGV[1], ARGV[2] != '-n'));
+ 
+ case 'ignore':
+ 	result(ignore(ARGV[1]));
+@@ -583,6 +589,6 @@ case 'daemon':
+ 	break;
+ 
+ default:
+-	warn('usage: fwupdate status|check|download|cancel|verify|upgrade [-n]|ignore [revision]|daemon\n');
++	warn('usage: fwupdate status|check|download tag:size:sha256|cancel|verify tag:size:sha256|upgrade tag:size:sha256 [-n]|ignore [revision]|daemon\n');
+ 	exit(2);
+ }
 diff --git a/package/utils/luci-app-fwupdate/htdocs/luci-static/resources/view/system/fwupdate.js b/package/utils/luci-app-fwupdate/htdocs/luci-static/resources/view/system/fwupdate.js
-index 32594c3..f8b2341 100644
+index 32594c3..ca060ec 100644
 --- a/package/utils/luci-app-fwupdate/htdocs/luci-static/resources/view/system/fwupdate.js
 +++ b/package/utils/luci-app-fwupdate/htdocs/luci-static/resources/view/system/fwupdate.js
-@@ -112,7 +112,7 @@ return view.extend({
+@@ -21,6 +21,7 @@ var callCheck = rpc.declare({
+ var callDownload = rpc.declare({
+ 	object: 'luci.fwupdate',
+ 	method: 'download',
++	params: [ 'confirmation' ],
+ 	expect: { '': {} }
+ });
+ 
+@@ -33,7 +34,7 @@ var callCancel = rpc.declare({
+ var callUpgrade = rpc.declare({
+ 	object: 'luci.fwupdate',
+ 	method: 'upgrade',
+-	params: [ 'keep' ],
++	params: [ 'keep', 'confirmation' ],
+ 	expect: { '': {} }
+ });
+ 
+@@ -109,23 +110,24 @@ return view.extend({
+ 
+ 	handleInstall: function(st) {
+ 		var img = st.release.image;
++		var confirmation = [ img.parsed.revision, img.size, img.sha256 ].join(':');
  		var keep = E('input', { 'type': 'checkbox', 'checked': true });
  
  		ui.showModal(_('Install firmware %s').format(img.parsed.revision), [
@@ -398,7 +622,101 @@ index 32594c3..f8b2341 100644
  			E('p', E('label', {}, [ keep, ' ', _('Keep settings and retain the current configuration') ])),
  			E('div', { 'class': 'button-row' }, [
  				E('button', { 'type': 'button', 'class': 'btn cbi-button cbi-button-neutral', 'click': ui.hideModal }, _('Cancel')),
-@@ -203,7 +203,7 @@ return view.extend({
+ 				E('button', {
+ 					'type': 'button',
+ 					'class': 'btn cbi-button cbi-button-action important',
+-					'click': ui.createHandlerFn(this, function() { return this.doDownload(keep.checked); })
++					'click': ui.createHandlerFn(this, function() { return this.doDownload(keep.checked, confirmation); })
+ 				}, _('Download and install'))
+ 			])
+ 		], 'cbi-modal');
+ 	},
+ 
+-	doDownload: function(keep) {
++	doDownload: function(keep, confirmation) {
+ 		var progress = E('p', { 'class': 'spinning' }, _('Starting the download…'));
+ 		var stopped = false;
+ 
+@@ -150,7 +152,13 @@ return view.extend({
+ 				return;
+ 
+ 			if (dl.state == 'ready')
+-				return this.doUpgrade(keep);
++				return this.doUpgrade(keep, confirmation);
++
++			if (dl.state == 'installing' || dl.state == 'installed') {
++				ui.hideModal();
++				ui.addNotification(null, E('p', '另一会话已开始升级，请勿断电。'), 'warning');
++				return;
++			}
+ 
+ 			if (dl.state == 'failed' || dl.state == 'none') {
+ 				ui.hideModal();
+@@ -158,7 +166,9 @@ return view.extend({
+ 				return this.refresh(st);
+ 			}
+ 
+-			dom.content(progress, (dl.state == 'verifying')
++			dom.content(progress, dl.state == 'checking'
++				? '正在核对已确认的固件版本…'
++				: (dl.state == 'verifying')
+ 				? _('Checking the SHA-256…')
+ 				: _('Downloaded %1024.2mB of %1024.2mB').format(dl.received || 0, dl.size || 0));
+ 
+@@ -166,28 +176,44 @@ return view.extend({
+ 				.then(callStatus).then(poll);
+ 		}, this);
+ 
+-		return callDownload().then(poll).catch(function(err) {
++		return callDownload(confirmation).then(poll).catch(function(err) {
+ 			ui.hideModal();
+ 			ui.addNotification(null, E('p', _('The download failed: %s').format(err.message || err)), 'danger');
+ 		});
+ 	},
+ 
+-	doUpgrade: function(keep) {
++	doUpgrade: function(keep, confirmation) {
+ 		ui.showModal(_('Installing firmware…'), [
+ 			E('p', { 'class': 'spinning' }, _('Checking the image…'))
+ 		], 'cbi-modal');
+ 
+-		return callUpgrade(keep).then(function(res) {
+-			if (res.result !== 0) {
+-				ui.hideModal();
+-				ui.addNotification(null, E('p', _('The firmware was not installed: %s').format(res.message || _('unknown error'))), 'danger');
+-				return;
+-			}
++		return callUpgrade(keep, confirmation).then(function(res) {
++			if (res.result !== 0)
++				throw new Error(res.message || _('unknown error'));
+ 
+ 			ui.showModal(_('Installing firmware…'), [
+ 				E('p', { 'class': 'spinning' }, _('The system is flashing now. DO NOT POWER OFF THE DEVICE! Wait a few minutes before you try to reconnect. It might be necessary to renew the address of your computer to reach the device again, depending on your settings.'))
+ 			], 'cbi-modal');
+ 
++			function pollUpgrade(retry) {
++				return new Promise(function(resolve) { window.setTimeout(resolve, 1000); })
++					.then(callStatus).then(function(st) {
++						var dl = st.download || {};
++
++						if (dl.state == 'installing')
++							return pollUpgrade(true);
++
++						if (dl.state != 'installed')
++							throw new Error(dl.error || _('unknown error'));
++					}, function() {
++						// Retry a missed status update before switching to reboot detection.
++						if (retry)
++							return pollUpgrade(false);
++					});
++			}
++
++			return pollUpgrade(true);
++		}).then(function() {
+ 			if (keep)
+ 				ui.awaitReconnect(window.location.host);
+ 			else
+@@ -203,7 +229,7 @@ return view.extend({
  		var img = rel && rel.image;
  		var fw = st.firmware || {};
  		var rows = [
@@ -407,7 +725,7 @@ index 32594c3..f8b2341 100644
  			[ _('Device model'), st.model || '–' ],
  			[ _('Last check'), st.checked ? formatTime(st.checked) : _('never') ]
  		];
-@@ -268,7 +268,7 @@ return view.extend({
+@@ -268,7 +294,7 @@ return view.extend({
  		var m, s, o;
  
  		m = new form.Map('fwupdate', _('Firmware Update'),
@@ -416,7 +734,7 @@ index 32594c3..f8b2341 100644
  
  		s = m.section(form.NamedSection, 'main', 'fwupdate', _('Settings'));
  
-@@ -277,17 +277,6 @@ return view.extend({
+@@ -277,17 +303,6 @@ return view.extend({
  		o.default = '1';
  		o.rmempty = false;
  
@@ -463,3 +781,58 @@ index 2160356..aed05bd 100644
  
  #: htdocs/luci-static/resources/view/system/fwupdate.js:262
  msgid ""
+diff --git a/package/utils/luci-app-fwupdate/root/usr/libexec/rpcd/luci.fwupdate b/package/utils/luci-app-fwupdate/root/usr/libexec/rpcd/luci.fwupdate
+index 17c25a2..45ce395 100755
+--- a/package/utils/luci-app-fwupdate/root/usr/libexec/rpcd/luci.fwupdate
++++ b/package/utils/luci-app-fwupdate/root/usr/libexec/rpcd/luci.fwupdate
+@@ -5,8 +5,8 @@
+ #
+ #   ubus call luci.fwupdate status
+ #   ubus call luci.fwupdate check
+-#   ubus call luci.fwupdate download
+-#   ubus call luci.fwupdate upgrade '{"keep":true}'
++#   ubus call luci.fwupdate download '{"confirmation":"tag:size:sha256"}'
++#   ubus call luci.fwupdate upgrade '{"keep":true,"confirmation":"tag:size:sha256"}'
+ #   ubus call luci.fwupdate ignore '{"revision":"r38035-d301503f3e"}'
+ 
+ FWUPDATE=${FWUPDATE:-/usr/sbin/fwupdate}
+@@ -26,7 +26,7 @@ run() {
+ 
+ case "$1" in
+ list)
+-	printf '{ "status": {}, "check": {}, "download": {}, "cancel": {}, "upgrade": { "keep": true }, "ignore": { "revision": "str" } }\n'
++	printf '{ "status": {}, "check": {}, "download": { "confirmation": "str" }, "cancel": {}, "upgrade": { "keep": true, "confirmation": "str" }, "ignore": { "revision": "str" } }\n'
+ 	;;
+ call)
+ 	read -r input
+@@ -38,9 +38,10 @@ call)
+ 		"$FWUPDATE" check 2>/dev/null
+ 		;;
+ 	download)
++		confirmation=$(printf '%s' "$input" | jsonfilter -e '@.confirmation')
+ 		# The download outlives this call; the page follows it with status.
+ 		# The subshell must not keep rpcd's pipes open.
+-		( setsid "$FWUPDATE" download ) >/dev/null 2>&1 </dev/null &
++		( setsid "$FWUPDATE" download "$confirmation" ) >/dev/null 2>&1 </dev/null &
+ 		sleep 1
+ 		"$FWUPDATE" status
+ 		;;
+@@ -48,12 +49,13 @@ call)
+ 		run cancel
+ 		;;
+ 	upgrade)
++		confirmation=$(printf '%s' "$input" | jsonfilter -e '@.confirmation')
+ 		keep=$(printf '%s' "$input" | jsonfilter -e '@.keep' 2>/dev/null)
+-		# Answer the browser first, then let sysupgrade take the system down.
+-		if run verify; then
+-			[ "$keep" = false ] && n=-n || n=
+-			( sleep 2; "$FWUPDATE" upgrade $n ) >/dev/null 2>&1 </dev/null &
+-		fi
++		[ "$keep" = false ] && n=-n || n=
++		# The worker closes its response pipe after preflight and stays in its own session.
++		reply=$(setsid "$FWUPDATE" upgrade-rpc "$confirmation" $n 3>&1 </dev/null >/dev/null 2>&1 &)
++		[ -n "$reply" ] || reply='{"result":1,"message":"无法启动固件升级。"}'
++		printf '%s\n' "$reply"
+ 		;;
+ 	ignore)
+ 		run ignore "$(printf '%s' "$input" | jsonfilter -e '@.revision' 2>/dev/null)"

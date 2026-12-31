@@ -1,5 +1,5 @@
 diff --git a/package/fxfall/luci-app-prism/htdocs/luci-static/resources/view/prism/diag.js b/package/fxfall/luci-app-prism/htdocs/luci-static/resources/view/prism/diag.js
-index 411cb56..285c052 100644
+index 411cb56..460cdbc 100644
 --- a/package/fxfall/luci-app-prism/htdocs/luci-static/resources/view/prism/diag.js
 +++ b/package/fxfall/luci-app-prism/htdocs/luci-static/resources/view/prism/diag.js
 @@ -226,7 +226,7 @@ return view.extend({
@@ -116,7 +116,7 @@ index 411cb56..285c052 100644
  							E('button', {
  								'type': 'button',
  								'class': 'btn cbi-button cbi-button-negative',
-@@ -404,45 +306,12 @@ return view.extend({
+@@ -404,48 +306,11 @@ return view.extend({
  		m = new form.Map('prism', _('运行诊断与组件维护'),
  			_('提供 Mihomo / sing-box 双核与面板生命周期维护、实时运行日志检索及内核数据面完整链路自检报告。'));
  
@@ -125,8 +125,8 @@ index 411cb56..285c052 100644
  		s.addremove = false;
  		s.anonymous = true;
  
- 		var o;
- 
+-		var o;
+-
 -		o = s.option(form.ListValue, 'core_mode', _('核心管理模式'));
 -		o.value('github', _('远端仓库托管 (/etc/prism/core/)'));
 -		o.value('custom', _('自定义外部二进制路径'));
@@ -160,9 +160,13 @@ index 411cb56..285c052 100644
 -		o = s.option(form.ListValue, 'github_channel', _('核心发布通道'));
 -		o.value('stable', _('稳定正式版 (Stable)'));
 -		o.value('alpha', _('预览测试版 (Alpha)'));
- 		o.default = 'stable';
- 
- 		o = s.option(form.Value, 'github_proxy', _('GitHub 资源加速前缀'),
+-		o.default = 'stable';
+-
+-		o = s.option(form.Value, 'github_proxy', _('GitHub 资源加速前缀'),
++		var o = s.option(form.Value, 'github_proxy', _('GitHub 资源加速前缀'),
+ 			_('仅对 GitHub 官方代码与发布源生效，不会影响自定义 CDN 或内网地理库地址。'));
+ 		o.optional = true;
+ 		o.placeholder = _('可选：填写 HTTP 或 HTTPS 下载加速网关前缀');
 diff --git a/package/fxfall/luci-app-prism/htdocs/luci-static/resources/view/prism/service.js b/package/fxfall/luci-app-prism/htdocs/luci-static/resources/view/prism/service.js
 index 815d7f8..6c94177 100644
 --- a/package/fxfall/luci-app-prism/htdocs/luci-static/resources/view/prism/service.js

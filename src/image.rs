@@ -6,6 +6,39 @@ use crate::{
 use std::{os::unix::fs::PermissionsExt, path::Path, process::Stdio};
 const MIB: u64 = 1024 * 1024;
 fn fit(f: &Path, tmp: &Path, rescue: bool) -> Result<()> {
+    let property = |node: &str, key: &str| {
+        output(
+            Command::new("fdtget")
+                .args(["-t", "s"])
+                .arg(f)
+                .args([node, key]),
+            &format!("FIT {node}/{key}"),
+        )
+    };
+    let default = property("/configurations", "default")?;
+    let configs = output(
+        Command::new("fdtget")
+            .arg("-l")
+            .arg(f)
+            .arg("/configurations"),
+        "FIT configurations",
+    )?;
+    ensure!(
+        configs.lines().any(|s| s == default),
+        "missing default FIT configuration"
+    );
+    let config = format!("/configurations/{default}");
+    let linux = property(&config, "kernel")?;
+    let dtb = property(&config, "fdt")?;
+    let props = output(
+        Command::new("fdtget").arg("-p").arg(f).arg(&config),
+        "FIT configuration properties",
+    )?;
+    ensure!(
+        props.lines().any(|s| s == "ramdisk") == rescue,
+        "wrong FIT ramdisk selection"
+    );
+    let initrd = rescue.then(|| property(&config, "ramdisk")).transpose()?;
     let list = output(
         Command::new("fdtget").arg("-l").arg(f).arg("/images"),
         "FIT nodes",
@@ -14,13 +47,7 @@ fn fit(f: &Path, tmp: &Path, rescue: bool) -> Result<()> {
     let mut board = false;
     let mut kernel = false;
     for (index, name) in list.lines().enumerate() {
-        let kind = output(
-            Command::new("fdtget")
-                .arg(f)
-                .arg(format!("/images/{name}"))
-                .arg("type"),
-            "FIT type",
-        )?;
+        let kind = property(&format!("/images/{name}"), "type")?;
         let path = tmp.join(format!("fit-{rescue}-{index}"));
         execute(
             Command::new("dumpimage")
@@ -40,10 +67,10 @@ fn fit(f: &Path, tmp: &Path, rescue: bool) -> Result<()> {
                     compatible.split_whitespace().any(|s| s == "zte,g7615av5"),
                     "wrong device tree"
                 );
-                board = true;
+                board |= name == dtb;
             }
-            "kernel" | "kernel_noload" => kernel = true,
-            "ramdisk" => ram = Some(path),
+            "kernel" | "kernel_noload" => kernel |= name == linux,
+            "ramdisk" if initrd.as_deref() == Some(name) => ram = Some(path),
             _ => bail!("unexpected FIT image: {kind}"),
         }
     }
@@ -211,11 +238,16 @@ pub(crate) fn upgrade(
         ("etc/config/prism", "option enabled '0'"),
         ("etc/config/prism", "option core_type 'singbox'"),
         ("etc/init.d/sb-native", "profile.json"),
+        ("etc/uci-defaults/99-zz-g7615", "hostname=Trouvai11e"),
         ("etc/uci-defaults/99-zz-g7615", "192.168.10.1"),
         ("etc/uci-defaults/99-zz-g7615", "lan1"),
     ] {
         contains(&root, name, needle)?;
     }
+    execute(
+        Command::new("bash").arg("tests/wireless.sh").arg(&root),
+        "first-boot and preserved Wi-Fi settings",
+    )?;
     ensure!(
         root.join("etc/rc.d/S96sb-native").is_symlink(),
         "native service disabled"
@@ -266,6 +298,44 @@ fn console(list: &str) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn fit_checks_default_references() -> Result<()> {
+        let d = tempfile::tempdir()?;
+        execute(
+            Command::new("bash").arg("tests/fit.sh").arg(d.path()),
+            "FIT fixture",
+        )?;
+        for rescue in [false, true] {
+            let good = d
+                .path()
+                .join(if rescue { "rescue.itb" } else { "upgrade.itb" });
+            fit(&good, tempfile::tempdir()?.path(), rescue)?;
+            for (node, key, value) in [
+                ("/configurations", "default", "absent"),
+                ("/configurations", "default", "boot "),
+                ("/configurations/boot", "kernel", "absent"),
+                ("/configurations/boot", "kernel", "linux "),
+                ("/configurations/boot", "fdt", "linux"),
+                ("/configurations/boot", "ramdisk", "absent"),
+            ] {
+                let bad = d.path().join("broken.itb");
+                fs::copy(&good, &bad)?;
+                execute(
+                    Command::new("fdtput")
+                        .args(["-t", "s"])
+                        .arg(&bad)
+                        .args([node, key, value]),
+                    "change FIT reference",
+                )?;
+                assert!(
+                    fit(&bad, tempfile::tempdir()?.path(), rescue).is_err(),
+                    "{key}={value}"
+                );
+            }
+        }
+        Ok(())
+    }
+
     #[test]
     fn device_list() {
         let valid = "crw------- root/root 5,  1 2026-12-31 13:35 squashfs-root/dev/console";

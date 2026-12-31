@@ -23,6 +23,8 @@ jsonfilter() {
     case "$*" in
         *dashboard.path*) echo "$root/usr/share/sing-box-dashboard" ;;
         *dashboard.enabled*) echo true ;;
+        *clash_api.external_controller*) echo "$controller" ;;
+        *clash_api.secret*) echo "$diagnostic_key" ;;
         *secret*) echo "$key" ;;
         *listen_port*) echo 9095 ;;
         *listen*) echo 192.168.10.1 ;;
@@ -50,10 +52,11 @@ boot() {
 }
 prior=1
 boot
-! grep -Eq 'network\.|mediaurlbase|dhcp\.' "$log" || exit 1
+! grep -Eq 'network\.|mediaurlbase|dhcp\.|hostname|commit system' "$log" || exit 1
 prior=0
 boot
-for key in 'luci.main.mediaurlbase=/luci-static/argon' 'network.bridge.ports=lan1' 'network.wan.device=lan1' 'network.wan.proto=dhcp' \
+for key in 'system.@system[0].hostname=Trouvai11e' 'commit system' 'luci.main.mediaurlbase=/luci-static/argon' \
+    'network.bridge.ports=lan1' 'network.wan.device=lan1' 'network.wan.proto=dhcp' \
     'network.lan.ipaddr=192.168.10.1' 'dhcp.lan.ra=disabled' 'dhcp.lan.dhcpv6=disabled' 'delete network.wan6'; do
     grep -Fq "$key" "$log"
 done
@@ -63,6 +66,8 @@ fix files/etc/init.d/sb-native > "$work/native"
 table=2024
 enabled=0
 guard='9095 drop'
+controller=''
+diagnostic_key=''
 key='test'
 start_service
 printf 'fixture\n' > "$PROFILE"
@@ -88,6 +93,16 @@ test -f "$ACTIVE"
 test "$(grep -c '^open$' "$log")" = 1
 grep -q SINGBOX_NO_PRISM_NFT "$log"
 service_stopped
+controller=127.0.0.1:9090
+for diagnostic_key in '' '   ' "$key"; do
+    if start_service; then echo 'accepted missing or shared Clash secret'; exit 1; fi
+    test ! -e "$ACTIVE"
+done
+diagnostic_key=separate
+start_service
+test -f "$ACTIVE"
+service_stopped
+echo 'PASS optional Clash controller requires an independent secret'
 table=2022
 if start_service; then exit 1; fi
 table=2024

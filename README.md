@@ -6,20 +6,22 @@
 
 ## 针对 ZX279133 的 sing-box 优化
 
-本仓从 [sing-box 1.14.12](https://github.com/SagerNet/sing-box/tree/68c269c0f816ab3740a29f8531ba544e56694506) 构建 ARM64 静态程序，应用 [ZXSEC 补丁](patches/sing-box/0001-zxsec.patch)。正式固件内置这份程序和官方离线 Dashboard。单独下载的内核与同一次完整构建使用相同的二进制文件。
+本仓从 [sing-box 1.14.13](https://github.com/SagerNet/sing-box/tree/e154af25aba0511eb2d8efd89178c5e2ed619007) 构建 ARM64 静态程序，应用 [ZXSEC 补丁](patches/sing-box/0001-zxsec.patch)。正式固件内置这份程序和官方离线 Dashboard。单独下载的内核与同一次完整构建使用相同的二进制文件。
 
 | 处理环节 | G7615AV5 上的行为 |
 | --- | --- |
 | 硬件加解密 | 启动时探测 `/dev/zx279133-sec`。受支持的 AES 运算可交给 BTTL SEC 引擎。小数据块按阈值走软件路径，设备不可用时回退到软件实现。 |
 | TLS 传输 | 对满足条件的 TCP、TLS 1.3 和 AES-GCM 连接尝试使用 Linux kTLS 发送数据，减少用户态处理。是否生效取决于内核、驱动和实际协商的算法。 |
 | Shadowsocks | 兼容的 AEAD 和 AEAD-2022 连接沿用原协议握手，握手完成后可批量提交数据块，减少中间拷贝与系统调用。 |
-| NPU 直连 | 跟踪 sing-box 判定为直连的流量，将符合条件的公网目的地址批量同步给 NPU。排除内网、FakeIP 和依赖来源或端口的规则，避免将局部直连策略扩展到其他终端。 |
+| NNP 直连请求 | sing-box 仅在公网目的 IP 足以确定直连出口时通过 `/dev/nnp` 批量提交地址，排除内网和 FakeIP。[锁定驱动的 DIRECT_BATCH](https://github.com/fxfall/ZWRT/blob/c30d78536dc16669bb247e85bb5248e023d63c21/package/kernel/nnp/src/nnp_ctl_cdev.c#L2193-L2228) 只更新计数，未使用地址和 TTL 写入转发表。 |
 | TUN 收发 | Linux 下根据协议栈和 MTU 自动选择 GSO 分段卸载，减少逐包处理。配置中无需添加已移除的 `gso` 字段。 |
 | 内存管理 | 读取系统内存，为小内存设备调整 Go 垃圾回收频率与内存软上限。显式配置和环境变量优先。例如识别为 512 MiB 档时，默认使用 `GOGC=50` 和 56 MiB 软上限。 |
 
 **如何确认加速生效**　先在 LuCI 的中兴诊断页面观察 NPU 路径和计数器，再结合 `logread | grep ZXSEC` 检查硬件探测及回退记录。若已配置受保护的本机诊断接口，可进一步核对 kTLS 和直连计数器，见[运行与回退](docs/operations.md)。实际吞吐量受节点协议、路由规则、驱动和链路限制，需在真机上测量。
 
-原生服务设置 `SINGBOX_NO_PRISM_NFT=1`，保留 NPU 直连同步，跳过 Prism 的动态 nftables 集合。首次启动时 Prism 默认关闭。用户提供有效配置后，sing-box 才会接管计划内的流量。
+原生服务设置 `SINGBOX_NO_PRISM_NFT=1`，保留 NNP 直连请求，跳过 Prism 的动态 nftables 集合。首次启动时 Prism 默认关闭。用户提供有效配置后，sing-box 才会接管计划内的流量。
+
+Prism 的动态直连集合按目的 IP 匹配。若命中规则或之前检查过的规则依赖来源、端口、协议或域名，sing-box 会按原策略转发并跳过全局缓存。Prism 默认生成的 DNS 和 Clash 模式规则也会触发这一限制。
 
 ## 获取固件
 
@@ -63,12 +65,28 @@ CONFIG_PACKAGE_luci-i18n-ttyd-zh-cn=y
 - 检查器核对设备标识 `zte,g7615av5`、发布状态、附件来源、大小与 GitHub 返回的 SHA-256。提交安装前重新检查在线记录与本地文件，并运行 `sysupgrade --test`。如果网络不可用、正式版被撤回或校验失败，停止升级。
 - 首次启动默认 Argon，保留 Design 和 Bootstrap。保留配置升级沿用已选主题。网页终端默认使用 LAN 和系统登录，请先配置管理密码。
 
+## 从旧版 ZWRT 全新迁移
+
+已运行 `trouvai11e/zwrt-g7615av5-build` 的带 Wi-Fi 版 G7615AV5 可按以下步骤准备。全新升级会丢弃旧配置和自行安装的软件，保留引导程序和无线校准数据。
+
+1. 先将旧配置、私人节点和规则另存到电脑，备好旧固件和恢复方法。核对 `cat /tmp/sysinfo/board_name` 为 `zte,g7615av5`，确认机型和闪存布局匹配。
+2. 下载本仓同一次 `full` 构建的 `sysupgrade.bin`，对照 `SHA256SUMS` 核对 SHA-256。不要刷入救援用的 `initramfs.itb` 或独立 sing-box 压缩包。
+3. 断开上联，电脑用网线直连 LAN2–4 中的一个。在旧 LuCI 的「系统 → 备份与升级」上传镜像，取消勾选「保留配置」。遇到兼容性或校验错误就停止，切勿强刷。刷写期间保持供电，重启后让电脑重新获取地址。
+4. 按下节设置管理密码和无线加密，再接入现网。只手动迁移需要的设置，避免整包恢复旧备份带回旧版网络、Prism 和启动脚本。
+
 ## 首次启动
 
+**正式固件全新安装后，主机名为 `Trouvai11e`，双频 Wi-Fi 默认关闭。** [无线初始化补丁](patches/zwrt/0003-wireless.patch) 为 2.4 GHz 和 5 GHz 分别预设 `ZWRT-2.4G` 和 `ZWRT-5G`，预选 WPA2-PSK，不内置密码。保留配置升级会沿用已有的主机名和无线设置。救援镜像沿用上游设置。
+
+1. 电脑用网线直连 LAN2–4 中的一个，打开 `http://192.168.10.1`。用初始无密码的 `root` 登录，先在「系统 → 管理权」设置管理密码。
+2. 进入「网络 → 无线」，编辑需要的频段，在「无线安全」中设置独立的强密码，保存并应用。
+3. 回到无线概况，手动启用已设置密码的频段。设置管理密码不会自动开启 Wi-Fi。无线稳定性参数见[运行与回退](docs/operations.md#无线稳定性)。
+
 - LAN1（2.5G）作为 DHCP WAN。其余 LAN 口接入下游网络，默认网关和管理地址为 `192.168.10.1/24`。上游网络不能与此网段重叠。
+- LAN 默认提供 DHCPv4。若用单臂旁路由，在接入主路由前先将 LAN 地址改为主网段内未占用且不在 DHCP 地址池中的静态地址，网关和 DNS 指向主路由，关闭本机 LAN 的 DHCP 服务。通过 LAN 接入，按需将客户端网关指向旁路由。
 - 保留 IPv6 内核功能，默认不启用 WAN6、前缀分配、RA、DHCPv6 和 NDP 代理。PON 沿用 ZWRT 默认行为。
 - 正式固件内置特制 sing-box 与离线官方 Dashboard。Prism 保留，默认关闭。救援环境保留上游网络和恢复工具，不装入正式代理。
-- 首刷没有私人节点。没有有效的 `/etc/sb-data/profile.json` 时仍按普通路由工作。原生 API、访问控制和有效配置就绪后，默认面板地址为 `http://192.168.10.1:9095/dashboard/`。不要把密钥放在链接里。
+- 首刷没有私人节点。没有有效的 `/etc/sb-data/profile.json` 时仍按普通路由工作。原生 API、访问控制和有效配置就绪后，默认面板地址为 `http://192.168.10.1:9095/dashboard/`。修改 LAN 地址后，同步调整配置中的 API 监听地址和 [9095 端口访问规则](files/etc/nftables.d/70-sb-dashboard.nft) 中的源网段与目标地址。不要把密钥放在链接里。
 - 保留配置升级会沿用已有网络，不能据此假定管理 IP 已改变。首次迁移前检查旧 Prism 的自启、配置、DNS 与路由冲突，参见 [运行与回退](docs/operations.md)。
 
 ## 在 Ubuntu 24.04 构建
@@ -94,7 +112,7 @@ cargo run --locked --release -- build full
 
 ## 上游与许可
 
-- [sing-box](https://github.com/SagerNet/sing-box/tree/68c269c0f816ab3740a29f8531ba544e56694506) 和 [定制内核许可](licenses/sing-box.txt)。保留补丁中的原始版权与 SPDX 信息。
+- [sing-box](https://github.com/SagerNet/sing-box/tree/e154af25aba0511eb2d8efd89178c5e2ed619007) 和 [定制内核许可](licenses/sing-box.txt)。保留补丁中的原始版权与 SPDX 信息。
 - [ZWRT](https://github.com/fxfall/ZWRT/tree/c30d78536dc16669bb247e85bb5248e023d63c21) 和其中的 Prism、OpenWrt 组件依各自许可证分发。
 - [官方 Dashboard](https://github.com/SagerNet/sing-box-dashboard/tree/32dbf1c247447a3bfd972c9f545c661ae12e7e56) 的静态资源与 licenses 目录一同打包。
 - ZWRT 的 NNP 微码另有[非商业分发条款](https://github.com/fxfall/ZWRT/blob/c30d78536dc16669bb247e85bb5248e023d63c21/package/firmware/zte/LICENSE.nnp-firmware)。保留原二进制、配套清单和声明。该提交的 zx279133 子目录与顶层 SHA256SUMS 记录不一致，构建以顶层记录和实际微码比对。公开发布前应核对所有组件的源码、声明和分发义务。
