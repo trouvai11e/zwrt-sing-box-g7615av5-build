@@ -3406,7 +3406,7 @@ index 0000000000000000000000000000000000000000..62c22180222147848e63b0afb3fb71e9
 +}
 diff --git a/common/zxsec/direct_offload_test.go b/common/zxsec/direct_offload_test.go
 new file mode 100644
-index 0000000000000000000000000000000000000000..d2e3115c334edfa254d3cbde44c8335f026e6765
+index 0000000000000000000000000000000000000000..f893cfbd1daec07f4ccfae89ffd5db0b48d7dbe9
 --- /dev/null
 +++ b/common/zxsec/direct_offload_test.go
 @@ -0,0 +1,785 @@
@@ -3511,10 +3511,10 @@ index 0000000000000000000000000000000000000000..d2e3115c334edfa254d3cbde44c8335f
 +		conditions string
 +		want       bool
 +	}{
-+		{`"domain":"apple.com"`, true},
-+		{`"domain_suffix":".cn"`, true},
++		{`"domain":"apple.com"`, false},
++		{`"domain_suffix":".cn"`, false},
 +		{`"ip_cidr":"223.5.5.0/24"`, true},
-+		{`"type":"logical","mode":"or","rules":[{"domain":"example.com"},{"ip_cidr":"1.1.1.1"}]`, true},
++		{`"type":"logical","mode":"or","rules":[{"domain":"example.com"},{"ip_cidr":"1.1.1.1"}]`, false},
 +		{`"type":"logical","mode":"and","rules":[{"domain":"example.com"},{"port":80}]`, false},
 +		{`"domain_suffix":".cn","invert":true`, false},
 +		{`"domain":"example.com","port":80`, false},
@@ -3931,9 +3931,9 @@ index 0000000000000000000000000000000000000000..d2e3115c334edfa254d3cbde44c8335f
 +	_ = tracker.RoutedConnection(context.Background(), c1, adapter.InboundContext{
 +		InboundType:   C.TypeTProxy,
 +		Destination:   M.SocksaddrFrom(ip1, 443),
-+		RouteRule:     "domain_suffix=.cn",
++		RouteRule:     "ip_cidr=17.253.144.10",
 +		OutboundChain: []adapter.Outbound{directOB},
-+	}, directRoute(t, t.Context(), `{"domain_suffix":".cn","outbound":"direct"}`), directOB)
++	}, directRoute(t, t.Context(), `{"ip_cidr":"17.253.144.10","outbound":"direct"}`), directOB)
 +
 +	ip2 := netip.MustParseAddr("2400:3200::1")
 +	_ = tracker.RoutedFlow(context.Background(), adapter.InboundContext{
@@ -4197,10 +4197,10 @@ index 0000000000000000000000000000000000000000..d2e3115c334edfa254d3cbde44c8335f
 +}
 diff --git a/common/zxsec/direct_scope_test.go b/common/zxsec/direct_scope_test.go
 new file mode 100644
-index 0000000000000000000000000000000000000000..4e0889460cea17b133520d235b6fad89350f9068
+index 0000000000000000000000000000000000000000..3686af092219fb34f8efdad30acdd20cf175c156
 --- /dev/null
 +++ b/common/zxsec/direct_scope_test.go
-@@ -0,0 +1,96 @@
+@@ -0,0 +1,110 @@
 +// SPDX-License-Identifier: MIT
 +package zxsec
 +
@@ -4233,6 +4233,7 @@ index 0000000000000000000000000000000000000000..4e0889460cea17b133520d235b6fad89
 +	t.Setenv("PRISM_NO_DIRECT_OFFLOAD", "")
 +	const bySource = `{"rule_set":"clients","rule_set_ip_cidr_match_source":true,"outbound":"direct"}`
 +	const byDestination = `{"rule_set":"clients","outbound":"direct"}`
++	const ipSet = `[{"ip_cidr":"1.1.1.1/32"}]`
 +	for _, tc := range []struct {
 +		name, members, route, fallback, secondOutbound string
 +		enqueued                                       uint64
@@ -4243,7 +4244,18 @@ index 0000000000000000000000000000000000000000..4e0889460cea17b133520d235b6fad89
 +			`{"type":"logical","mode":"and","rules":[{"rule_set":"clients","rule_set_ip_cidr_match_source":true},{"ip_cidr":"1.1.1.1"}],"outbound":"direct"}`, "proxy", "proxy", 0},
 +		{"proxy before direct", `[{"ip_cidr":"192.168.1.11/32"}]`,
 +			`{"rule_set":"clients","rule_set_ip_cidr_match_source":true,"outbound":"proxy"}`, "direct", "proxy", 0},
-+		{"destination", `[{"ip_cidr":"1.1.1.1/32"}]`, byDestination, "proxy", "direct", 1},
++		{"destination", ipSet, byDestination, "proxy", "direct", 1},
++		{"IP miss before direct", ipSet, `{"ip_cidr":"8.8.8.8","outbound":"proxy"}`, "direct", "direct", 1},
++		{"inline proxy before direct", ipSet, `{"source_ip_cidr":"192.168.1.11/32","outbound":"proxy"}`, "direct", "proxy", 0},
++		{"source plus set proxy before direct", ipSet, `{"source_ip_cidr":"192.168.1.11/32","rule_set":"clients","outbound":"proxy"}`, "direct", "proxy", 0},
++		{"inverted source before direct", ipSet, `{"invert":true,"source_ip_cidr":"192.168.1.10/32","outbound":"proxy"}`, "direct", "proxy", 0},
++		{"source port before direct", ipSet, `{"source_port":30001,"outbound":"proxy"}`, "direct", "proxy", 0},
++		{"protocol before direct", ipSet, `{"protocol":"quic","outbound":"proxy"}`, "direct", "proxy", 0},
++		{"same IP different domains", ipSet, `{"domain":"direct.example","outbound":"direct"}`, "proxy", "proxy", 0},
++		{"domain before direct", ipSet, `{"domain":"proxy.example","outbound":"proxy"}`, "direct", "proxy", 0},
++		{"domain in set", `[{"domain":"direct.example"}]`, byDestination, "proxy", "proxy", 0},
++		{"logical proxy before direct", ipSet,
++			`{"type":"logical","mode":"and","rules":[{"ip_cidr":"1.1.1.1"},{"source_port":30001}],"outbound":"proxy"}`, "direct", "proxy", 0},
 +	} {
 +		t.Run(tc.name, func(t *testing.T) {
 +			var members option.PlainRuleSet
@@ -4266,7 +4278,9 @@ index 0000000000000000000000000000000000000000..4e0889460cea17b133520d235b6fad89
 +			for i, client := range []string{"192.168.1.10", "192.168.1.11"} {
 +				metadata := adapter.InboundContext{
 +					InboundType: C.TypeTProxy,
-+					Source:      M.ParseSocksaddrHostPort(client, 30000),
++					Source:      M.ParseSocksaddrHostPort(client, uint16(30000+i)),
++					Domain:      []string{"direct.example", "proxy.example"}[i],
++					Protocol:    []string{"tls", "quic"}[i],
 +					Destination: M.ParseSocksaddr("1.1.1.1:443"),
 +				}
 +				route := first
@@ -12741,14 +12755,15 @@ index 0000000000000000000000000000000000000000..5e4694091540d8fc7ac8004baa423d7d
 +}
 diff --git a/third_party/go-zx279133-sec/sec_linux_test.go b/third_party/go-zx279133-sec/sec_linux_test.go
 new file mode 100644
-index 0000000000000000000000000000000000000000..01f211f0c7209932cf35ad21f662f1cb30c71c6a
+index 0000000000000000000000000000000000000000..6979cdb7470977a5c8ce9522c1a187a05bd64978
 --- /dev/null
 +++ b/third_party/go-zx279133-sec/sec_linux_test.go
-@@ -0,0 +1,36 @@
+@@ -0,0 +1,79 @@
 +// SPDX-License-Identifier: MIT
 +package zx279133sec
 +
 +import (
++	"io"
 +	"syscall"
 +	"testing"
 +)
@@ -12779,6 +12794,48 @@ index 0000000000000000000000000000000000000000..01f211f0c7209932cf35ad21f662f1cb
 +				t.Fatalf("single ioctl attempts = %d, want %d", singles, tc.wantSingles)
 +			}
 +		})
++	}
++}
++
++func TestSSWrappedWritesReleaseArena(t *testing.T) {
++	const slots, slotSize = 8, 65536
++	dev := &Device{numSlots: slots, info: Info{SlotSize: slotSize}, arena: make([]byte, slots*slotSize)}
++	dev.slotFree.Store((1 << slots) - 1)
++	var readers [slots]*io.PipeReader
++	for i := range readers {
++		off, slot, ok := dev.TryAcquireSlot()
++		if !ok {
++			t.Fatalf("writer %d could not acquire a slot", i)
++		}
++		copy(slot, "AB")
++		copy(slot[64:], "CD")
++		reader, writer := io.Pipe()
++		defer reader.Close()
++		readers[i] = reader
++		go func() {
++			frames := [][]byte{slot[:2], slot[64:66]}
++			err := new(SSArenaWriter).writeFramesFromArena(writer, nil, frames, func() { dev.ReleaseSlot(off) })
++			writer.CloseWithError(err)
++		}()
++		// A one-byte read leaves the first Write blocked until the rest is consumed.
++		var first [1]byte
++		if _, err := io.ReadFull(reader, first[:]); err != nil || first[0] != 'A' {
++			t.Fatalf("writer %d first byte = %q, err = %v", i, first, err)
++		}
++	}
++	for i := 0; i < slots; i++ {
++		off, slot, ok := dev.TryAcquireSlot()
++		if !ok {
++			t.Fatalf("only %d of %d slots free during blocked writes", i, slots)
++		}
++		defer dev.ReleaseSlot(off)
++		clear(slot)
++	}
++	for i, reader := range readers {
++		tail, err := io.ReadAll(reader)
++		if err != nil || string(tail) != "BCD" {
++			t.Errorf("writer %d after slot reuse = %q, err = %v", i, tail, err)
++		}
 +	}
 +}
 diff --git a/third_party/go-zx279133-sec/sec_other.go b/third_party/go-zx279133-sec/sec_other.go

@@ -37,4 +37,29 @@ printf '%s\n' "$result" | grep -q '^npu_elements_synced +0$'
 printf '%s\n' "$result" | grep -q '56 MiB'
 if sh "$check" --files "$work/b" "$work/a"; then exit 1; fi
 if sh "$check" --files /dev/null "$work/a"; then exit 1; fi
+
+# Older firmware counted submissions under npu_elements_synced.
+legacy_sample() {
+    sample true "$1" "$2" "$3" | sed 's/"npu_elements_submitted":\([0-9]*\),"npu_elements_synced":0/"npu_elements_synced":\1/'
+}
+reject_mixed() {
+    if result=$(sh "$check" --files "$1" "$2"); then
+        exit 1
+    else
+        [ "$?" -eq 2 ]
+    fi
+    printf '%s\n' "$result" | grep -q '统计口径'
+}
+legacy_sample 5 5 21 > "$work/b"
+reject_mixed "$work/a" "$work/b"
+reject_mixed "$work/b" "$work/a"
+legacy_sample 1 2 10 > "$work/a"
+result=$(sh "$check" --files "$work/a" "$work/b")
+printf '%s\n' "$result" | grep -q '未区分提交与安装'
+printf '%s\n' "$result" | grep -q '^npu_elements_synced +3$'
+printf '%s\n' "$result" | grep -q '增加 11 次'
+if printf '%s\n' "$result" | grep -q 'npu_elements_submitted'; then exit 1; fi
+if sh "$check" --files "$work/b" "$work/a"; then exit 1; fi
+sample true 5 bad 21 > "$work/b"
+if sh "$check" --files "$work/b" "$work/b"; then exit 1; fi
 echo 'PASS zxsec snapshot checks'

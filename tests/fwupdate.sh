@@ -26,9 +26,15 @@ MOCK
 cat >"$work/sysupgrade" <<'MOCK'
 #!/bin/sh
 case "$1" in
-    --test) [ -s "$2" ] && touch "$work/checked" ;;
+    --test)
+        if [ -f "$work/fail-preflight" ]; then
+            echo 'Failed to check image'
+            exit 1
+        fi
+        [ -s "$2" ] && touch "$work/checked" ;;
     -n)
         if "$FWUPDATE" download "$second" 2>"$work/concurrent"; then exit 1; fi
+        if [ -f "$work/fail-install" ]; then exit 1; fi
         cp "$2" "$work/installed" ;;
     *) exit 1 ;;
 esac
@@ -51,14 +57,16 @@ rpc() {
         PATH="$work:$PATH" sh "$root/usr/libexec/rpcd/luci.fwupdate" call "$1"
 }
 reject() { if run "$@" >"$work/rejected" 2>&1; then echo "unexpected success $*"; exit 1; fi; }
-wait_ready() {
+wait_download() {
     for _ in {1..50}; do
-        if run status | jq -e --arg tag "$1" '.download.state=="ready" and .download.revision==$tag' >/dev/null; then
+        if rpc status '' | jq -e --arg state "$1" --arg tag "$2" '
+            .download.state==$state and .download.revision==$tag and
+            ($state!="failed" or (.download.error | length)>0)' >/dev/null; then
             return 0
         fi
         sleep 0.1
     done
-    echo "download did not reach ready for $1" >&2
+    echo "download did not reach $1 for $2" >&2
     return 1
 }
 jq -n --arg sha "sha256:$sha" --arg repo "$repo" '
@@ -93,7 +101,7 @@ reject download
 run status | jq -e '.download.state=="failed"' >/dev/null
 rpc download "$first" | jq -e '.download.state=="checking"' >/dev/null
 mv "$work/slow" "$work/slow.done"
-wait_ready g7615av5-full-100
+wait_download ready g7615av5-full-100
 run download "$first"
 run status | jq -e '.download.state=="ready"' >/dev/null
 echo 'PASS slow release lookup, cancellation, retry after failure and ready image reuse'
@@ -104,7 +112,7 @@ run check | jq -e '.release.tag=="g7615av5-full-101"' >/dev/null
 reject download "$first"
 reject download
 rpc download "$second" >/dev/null
-wait_ready g7615av5-full-101
+wait_download ready g7615av5-full-101
 rpc upgrade "$first" | jq -e '.result!=0' >/dev/null
 reject verify "$first"
 reject upgrade "$first" -n
@@ -112,14 +120,55 @@ reject verify "g7615av5-full-101:9:$sha"
 reject verify "g7615av5-full-101:8:$(printf '%064d' 0)"
 test ! -e "$work/checked"
 test ! -e "$work/installed"
+touch "$work/fail-preflight"
+rpc upgrade "$second" | jq -e '.result!=0 and (.message | length)>0' >/dev/null
+mv "$work/fail-preflight" "$work/rejected-once"
 rpc upgrade "$second" | jq -e '.result==0' >/dev/null
 test -f "$work/checked"
-for _ in {1..50}; do
-    if cmp -s "$work/image" "$work/installed" && run download "$second" 2>/dev/null; then break; fi
+cp "$work/invalid" "$work/releases"
+wait_download failed g7615av5-full-101
+test ! -e "$work/installed"
+sed 's/g7615av5-full-100/g7615av5-full-101/g' "$work/valid" >"$work/releases"
+run download "$second"
+touch "$work/fail-install"
+rpc upgrade "$second" | jq -e '.result==0' >/dev/null
+wait_download failed g7615av5-full-101
+test ! -e "$work/installed"
+mv "$work/fail-install" "$work/failed-once"
+echo 'PASS release withdrawal and sysupgrade failure reported after RPC acceptance'
+
+# Pause a cancellation after it selected the download, then let that download finish.
+cat >"$work/kill" <<'MOCK'
+#!/bin/sh
+touch "$work/cancelling"
+for i in $(seq 1 100); do
+    [ ! -e "$work/cancelling" ] && exit 0
     sleep 0.1
 done
+exit 1
+MOCK
+chmod +x "$work/kill"
+touch "$work/slow"
+rpc download "$second" | jq -e '.download.state=="checking"' >/dev/null
+rpc cancel '' >"$work/cancel-result" &
+cancel_pid=$!
+for _ in {1..50}; do
+    [ -e "$work/cancelling" ] && break
+    sleep 0.1
+done
+test -e "$work/cancelling"
+mv "$work/slow" "$work/slow.done"
+wait_download ready g7615av5-full-101
+rpc upgrade "$second" | jq -e '.result==0' >/dev/null
+mv "$work/cancelling" "$work/resumed"
+rpc download "$first" | jq -e '.download.state=="installing"' >/dev/null
+rpc cancel '' | jq -e '.result!=0' >/dev/null
+rpc upgrade "$second" | jq -e '.result!=0' >/dev/null
+wait "$cancel_pid"
+jq -e '.result!=0' "$work/cancel-result" >/dev/null
+wait_download installed g7615av5-full-101
 cmp "$work/image" "$work/installed"
-echo 'PASS stale firmware confirmation rejected across sessions'
+echo 'PASS confirmed upgrade survives stale download, cancellation and duplicate upgrade'
 
 cp "$work/valid" "$work/releases"
 run check >/dev/null
