@@ -1,13 +1,19 @@
 #!/usr/bin/env bash
-# Exercise ci/draft.sh without a token, network access or a real repository.
+# Use local Git history and a fake GitHub API. No token or network required.
 set -euo pipefail
 root=$(pwd)
 mkdir -p tmp
 work=$(mktemp -d "$root/tmp/draft.XXXXXXXX")
-export FAKE_DB="$work/release.json"
-export GITHUB_SHA=1111111111111111111111111111111111111111
-export GITHUB_RUN_ID=123 GITHUB_REPOSITORY=trouvai11e/zwrt-sing-box-g7615av5-build
+export GITHUB_RUN_ID=123 GITHUB_RUN_NUMBER=7 GITHUB_REPOSITORY=trouvai11e/zwrt-sing-box-g7615av5-build
 unset GH_TOKEN GITHUB_TOKEN
+git init -q -b main "$work/source"
+cd "$work/source"
+commit() { git -c user.name=Fixture -c user.email=test@example.invalid commit --no-gpg-sign -q --allow-empty -m "$1"; }
+commit 'docs: 上一版本'
+git tag g7615av5-full-80
+commit 'fix: 修复无线初始化'
+GITHUB_SHA=$(git rev-parse HEAD)
+export GITHUB_SHA
 cat > "$work/gh" <<'MOCK'
 #!/usr/bin/env bash
 set -euo pipefail
@@ -17,15 +23,22 @@ db=$FAKE_DB
 url="repos/$GITHUB_REPOSITORY/releases"
 case "$1" in
   "$url?per_page=100")
-    if [[ -f $db ]]; then jq -s '[.]' "$db"; else echo '[[]]'; fi ;;
+    jq -n --slurpfile current "$db" '[
+      ([{tag_name:"g7615av5-full-80",draft:false,prerelease:false,published_at:"2026-12-31"},
+        {tag_name:"g7615av5-full-81",draft:true,prerelease:false},
+        {tag_name:"g7615av5-full-82",draft:false,prerelease:true,published_at:"2026-12-31"}]),
+      $current]' ;;
   "$url")
     [[ "$*" == *"draft=true"* && "$*" == *"target_commitish=$GITHUB_SHA"* ]]
-    jq -n --arg tag "g7615av5-$MODE-$GITHUB_RUN_ID" --arg sha "$GITHUB_SHA" \
-      '{id:42,tag_name:$tag,target_commitish:$sha,draft:true,assets:[],html_url:"local-draft"}' > "$db"
+    [[ $5 == "tag_name=g7615av5-$MODE-$GITHUB_RUN_ID" && ${11} == name=* ]]
+    jq -n --arg tag "${5#tag_name=}" --arg name "${11#name=}" --arg sha "$GITHUB_SHA" \
+      '{id:42,name:$name,tag_name:$tag,target_commitish:$sha,draft:true,assets:[],html_url:"local-draft"}' > "$db"
     echo 42 ;;
   "$url/42")
     if [[ $# -eq 1 ]]; then cat "$db"; else
       [[ $2 == --method && $3 == PATCH && "$*" != *"draft=false"* ]]
+      jq --arg notes "${5#body=}" '.body=$notes' "$db" > "$db.new"
+      mv "$db.new" "$db"
     fi ;;
   --method)
     [[ $2 == POST && $5 == --input && $7 == "https://uploads.github.com/$url/42/assets?name=$6" ]]
@@ -42,8 +55,19 @@ test "$(command -v gh)" = "$work/gh"
 draft() { bash "$root/ci/draft.sh" "$dir" >"$work/result" 2>&1; }
 for MODE in sing-box full; do
   export MODE
-  if [[ $MODE == full ]]; then dir=spec/cases/14-full.in/out; count=6; else dir=spec/cases/13-core.in/out; count=3; fi
+  if [[ $MODE == full ]]; then sample=14-full; count=6; else sample=13-core; count=3; fi
+  dir="$work/$MODE"
+  cp -r "$root/spec/cases/$sample.in/out" "$dir"
+  jq --arg sha "$GITHUB_SHA" '
+    .commit=$sha | .sing_box_version=("1.14.13-zxsec-"+$sha[:12]) |
+    .versions={sing_box:{commit:$sha},zwrt:{commit:$sha},dashboard:{commit:$sha},
+               go:{version:"1.26.12"},zig:{version:"0.14.1"}} |
+    if .mode=="full" then .zwrt_release="25.12-SNAPSHOT" | .zwrt_revision=("r42-"+$sha[:10]) else . end
+  ' "$root/spec/cases/$sample.in/out/build-info.json" >"$dir/build-info.json"
+  mapfile -t names < <(cut -c67- "$dir/SHA256SUMS")
+  (cd "$dir" && sha256sum -- "${names[@]}" >SHA256SUMS)
   export FAKE_DB="$work/$MODE.json"
+  touch "$FAKE_DB"
   EXPECTED=$(sha256sum "$dir/SHA256SUMS" | cut -d' ' -f1)
   export EXPECTED
   FAIL_FILE=sing-box-linux-arm64-zxsec.gz
@@ -53,6 +77,23 @@ for MODE in sing-box full; do
   draft || { cat "$work/result"; exit 1; }
   draft
   jq -e --argjson n "$count" '.draft and (.assets|length==$n)' "$FAKE_DB" >/dev/null
+  jq -e '(.name|contains("v1.14.13") and endswith("Build 7") and test("[0-9]{4}\\.[0-9]{2}\\.[0-9]{2}"))
+    and (.body|contains("修复无线初始化") and contains("SHA256SUMS") and contains("actions/runs/123"))' "$FAKE_DB" >/dev/null
+  if [[ $MODE == full ]]; then
+    jq -e '(.name|startswith("ZWRT G7615AV5")) and
+      (.body|contains("r42-") and contains("Trouvai11e") and contains("非商业") and
+      contains("g7615av5-full-80") and (contains("上一版本")|not))' "$FAKE_DB" >/dev/null
+    git tag g7615av5-full-90
+    (cd "$dir" && node "$root/ci/release-notes.cjs" "$work/source" \
+      <<<'[{"tag_name":"g7615av5-full-90","draft":false,"prerelease":false,"published_at":"2026-12-31"}]') \
+      | jq -e '.notes|contains("没有新增提交")' >/dev/null
+    mkdir "$work/invalid"
+    jq '.zwrt_revision=("r0-"+.commit[:10])' "$dir/build-info.json" >"$work/invalid/build-info.json"
+    if (cd "$work/invalid" && node "$root/ci/release-notes.cjs" "$work/source" <<<'[]' 2>/dev/null); then exit 1; fi
+  else
+    jq -e '(.name|startswith("sing-box")) and
+      (.body|contains("上一版本") and contains("首次") and (contains("sysupgrade.bin")|not))' "$FAKE_DB" >/dev/null
+  fi
   jq '.assets[0].digest="sha256:bad"' "$FAKE_DB" > "$work/bad"
   mv "$work/bad" "$FAKE_DB"
   if draft; then exit 1; fi

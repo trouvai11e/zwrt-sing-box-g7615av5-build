@@ -3,7 +3,8 @@
 set -euo pipefail
 : "${GITHUB_REPOSITORY:?}" "${GITHUB_RUN_ID:?}" "${GITHUB_SHA:?}" "${MODE:?}" "${EXPECTED:?}"
 [[ $GITHUB_REPOSITORY == trouvai11e/zwrt-sing-box-g7615av5-build ]]
-[[ $GITHUB_RUN_ID =~ ^[0-9]+$ && $GITHUB_SHA =~ ^[0-9a-f]{40}$ ]]
+[[ $GITHUB_RUN_ID =~ ^[1-9][0-9]{0,14}$ && $GITHUB_SHA =~ ^[0-9a-f]{40}$ ]]
+[[ ${GITHUB_RUN_NUMBER:?} =~ ^[1-9][0-9]*$ ]]
 [[ $EXPECTED =~ ^[0-9a-f]{64}$ ]]
 files=(build-info.json sing-box-linux-arm64-zxsec.gz SHA256SUMS)
 case "$MODE" in
@@ -11,20 +12,21 @@ case "$MODE" in
   sing-box) ;;
   *) exit 2 ;;
 esac
+root=$PWD
+renderer=$(realpath "$(dirname "$0")/release-notes.cjs")
 cd "$1"
 printf '%s  SHA256SUMS\n' "$EXPECTED" | sha256sum -c -
 sha256sum -c --strict SHA256SUMS
 tag="g7615av5-$MODE-$GITHUB_RUN_ID"
 base="repos/$GITHUB_REPOSITORY/releases"
-title="G7615AV5 $MODE · ${GITHUB_SHA:0:12}"
-notes="Build $GITHUB_SHA · https://github.com/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID
-Verify SHA256SUMS before use. Review hardware compatibility before flashing."
-if [[ $MODE == full ]]; then
-  notes+=$'\nNNP firmware is subject to its separate non-commercial distribution terms. See LICENSE.nnp-firmware in the pinned ZWRT source.'
-fi
-pending="Incomplete upload. $notes"
-prev=$(gh api "$base?per_page=100" --paginate --slurp |
-  jq -ce --arg tag "$tag" '[.[][]|select(.tag_name==$tag)] | if length>1 then error("duplicate tag") else . end')
+releases=$(gh api "$base?per_page=100" --paginate --slurp |
+  jq -ce '[.[][] | {id, tag_name, target_commitish, draft, prerelease, published_at}]')
+prev=$(jq -ce --arg tag "$tag" 'map(select(.tag_name==$tag)) |
+  if length>1 then error("duplicate tag") else . end' <<<"$releases")
+rendered=$(env -u GH_TOKEN -u GITHUB_TOKEN node "$renderer" "$root" <<<"$releases")
+title=$(jq -er .title <<<"$rendered")
+notes=$(jq -er .notes <<<"$rendered")
+pending="附件尚未上传并校验完毕，请勿发布。"
 if [[ $prev == '[]' ]]; then
   id=$(gh api "$base" --method POST -f tag_name="$tag" -f target_commitish="$GITHUB_SHA" \
     -F draft=true -f name="$title" -f body="$pending" --jq .id)

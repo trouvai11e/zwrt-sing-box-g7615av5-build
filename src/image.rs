@@ -120,13 +120,33 @@ fn contains(dir: &Path, name: &str, needle: &str) -> Result<()> {
     );
     Ok(())
 }
+fn system_release(text: &str, revision: &str) -> Result<String> {
+    let field = |key: &str| {
+        text.lines()
+            .find_map(|s| s.strip_prefix(key)?.strip_suffix('\''))
+    };
+    ensure!(
+        field("DISTRIB_REVISION='") == Some(revision),
+        "firmware ZWRT revision mismatch"
+    );
+    let release = field("DISTRIB_RELEASE='")
+        .filter(|s| !s.is_empty())
+        .context("missing ZWRT release")?;
+    ensure!(
+        field("DISTRIB_DESCRIPTION='") == Some(format!("ZWRT {release} {revision}").as_str()),
+        "firmware ZWRT description mismatch"
+    );
+    Ok(release.to_owned())
+}
+
 pub(crate) fn upgrade(
     f: &Path,
     tmp: &Path,
     tree: &Path,
     core: &VerifiedCore,
     ui: &Path,
-) -> Result<()> {
+    revision: &str,
+) -> Result<String> {
     let meta = tmp.join("metadata.json");
     execute(
         Command::new(tree.join("staging_dir/host/bin/fwtool"))
@@ -274,7 +294,10 @@ pub(crate) fn upgrade(
         nnp.join("LICENSE.nnp-firmware").is_file(),
         "firmware license"
     );
-    Ok(())
+    system_release(
+        &fs::read_to_string(root.join("etc/openwrt_release"))?,
+        revision,
+    )
 }
 // The manifest proves the console is a 5:1 character device. A non-root runner
 // must not create device nodes. Other extraction failures remain fatal.
@@ -298,6 +321,20 @@ fn console(list: &str) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn check_revision_and_luci_description() {
+        let text = "DISTRIB_RELEASE='25.12-SNAPSHOT'\nDISTRIB_REVISION='r42-0123456789'\nDISTRIB_DESCRIPTION='ZWRT 25.12-SNAPSHOT r42-0123456789'\n";
+        assert_eq!(
+            system_release(text, "r42-0123456789").unwrap(),
+            "25.12-SNAPSHOT"
+        );
+        for bad in [
+            text.replacen("r42", "r0", 1),
+            text.replace("SNAPSHOT r42", "SNAPSHOT r0"),
+        ] {
+            assert!(system_release(&bad, "r42-0123456789").is_err());
+        }
+    }
     #[test]
     fn fit_checks_default_references() -> Result<()> {
         let d = tempfile::tempdir()?;

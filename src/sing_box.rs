@@ -5,6 +5,7 @@ use std::{os::unix::fs::PermissionsExt, path::Path, process::Stdio};
 pub(crate) struct VerifiedCore {
     bin: PathBuf,
     sha: String,
+    pub(crate) version: String,
 }
 impl VerifiedCore {
     pub(crate) fn bin(&self) -> &Path {
@@ -186,5 +187,5 @@ pub(crate) fn prepare(
             .args(["check", "-c", "tests/native.json"]),
         "native feature checks",
     )?;
-    Ok(VerifiedCore { bin, sha })
+    Ok(VerifiedCore { bin, sha, version })
 }

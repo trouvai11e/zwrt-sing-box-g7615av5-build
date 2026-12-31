@@ -13,6 +13,8 @@ pub(crate) struct Images {
     upgrade: PathBuf,
     rescue: PathBuf,
     config: PathBuf,
+    pub(crate) revision: String,
+    pub(crate) release: String,
 }
 impl Images {
     pub(crate) fn export(self, out: &Path) -> Result<serde_json::Value> {
@@ -120,6 +122,7 @@ pub(crate) fn prepare(tmp: &Path, core: &VerifiedCore, v: &Versions) -> Result<I
     get(&v.dashboard, &ui, None)?;
     let tree = tmp.join("zwrt");
     get(&v.zwrt, &tree, None)?;
+    let revision = build::zwrt_revision(&v.zwrt, &tree)?;
     let dl = env::current_dir()?.join("tmp/dl");
     fs::create_dir_all(&dl)?;
     symlink(&dl, tree.join("dl"))?;
@@ -222,7 +225,7 @@ pub(crate) fn prepare(tmp: &Path, core: &VerifiedCore, v: &Versions) -> Result<I
     make("download")?;
     make("world")?;
     let upgrade = unique(&bin, "-squashfs-sysupgrade.bin")?;
-    image::upgrade(&upgrade, tmp, &tree, core, &ui)?;
+    let release = image::upgrade(&upgrade, tmp, &tree, core, &ui, &revision)?;
     let manifest = fs::read_to_string(unique(&bin, ".manifest")?)?;
     for line in fs::read_to_string("configs/g7615av5.config")?.lines() {
         if let Some(name) = line
@@ -246,6 +249,8 @@ pub(crate) fn prepare(tmp: &Path, core: &VerifiedCore, v: &Versions) -> Result<I
         upgrade,
         rescue,
         config,
+        revision,
+        release,
     })
 }
 

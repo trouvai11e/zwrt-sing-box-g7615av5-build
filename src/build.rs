@@ -88,6 +88,70 @@ pub(crate) fn get(src: &Source, dir: &Path, patches: Option<&str>) -> Result<()>
     Ok(())
 }
 
+// getver.sh counts commits on the tracking branch. Keep the checked-out tree
+// pinned and fetch only the missing history, without old trees or file contents.
+pub(crate) fn zwrt_revision(src: &Source, dir: &Path) -> Result<String> {
+    let git = || {
+        let mut cmd = Command::new("git");
+        cmd.current_dir(dir).env("GIT_TERMINAL_PROMPT", "0");
+        cmd
+    };
+    execute(
+        git().args(["remote", "add", "-t", "pinned", "origin", &src.repo]),
+        "configure ZWRT history",
+    )?;
+    let pinned = format!("{}:refs/remotes/origin/pinned", src.commit);
+    retry_fetch(
+        || {
+            execute(
+                git().args([
+                    "fetch",
+                    "--no-tags",
+                    "--unshallow",
+                    "--filter=tree:0",
+                    "origin",
+                    &pinned,
+                ]),
+                "fetch ZWRT history",
+            )
+        },
+        |seconds| std::thread::sleep(std::time::Duration::from_secs(seconds)),
+    )?;
+    execute(
+        git().args(["switch", "-q", "--track", "-c", "pinned", "origin/pinned"]),
+        "track pinned ZWRT commit",
+    )?;
+    ensure!(
+        output(git().args(["rev-parse", "HEAD"]), "ZWRT HEAD")? == src.commit,
+        "ZWRT history mismatch"
+    );
+    execute(
+        git().args(["config", "--local", "core.abbrev", "10"]),
+        "ZWRT short SHA",
+    )?;
+    let rev = output(
+        Command::new("./scripts/getver.sh").current_dir(dir),
+        "ZWRT revision",
+    )?;
+    ensure!(
+        valid_revision(&rev, &src.commit),
+        "invalid ZWRT revision: {rev}"
+    );
+    Ok(rev)
+}
+
+fn valid_revision(rev: &str, commit: &str) -> bool {
+    rev.strip_prefix('r')
+        .and_then(|s| s.split_once('-'))
+        .is_some_and(|(n, sha)| {
+            !n.is_empty()
+                && !n.starts_with('0')
+                && n.bytes().all(|b| b.is_ascii_digit())
+                && sha.len() >= 10
+                && commit.starts_with(sha)
+        })
+}
+
 pub(crate) fn setup_tools(v: &Versions, tmp: &Path) -> Result<PathBuf> {
     let go = format!("go{}.linux-amd64.tar.gz", v.go.version);
     let zig = format!("zig-x86_64-linux-{}", v.zig.version);
@@ -155,9 +219,11 @@ pub(crate) fn run(mode: Mode, from: Option<&Path>, v: &Versions, id: &Commit) ->
     fs::create_dir(&stage)?;
     let core = sing_box::prepare(&tmp, &stage, from, v, id)?;
     let mut info = json!({"schema":1,"mode":mode,"commit":id.0,"target":BOARD,"versions":v,
- "elf_sha256":core.sha(),"tests":["go","static-arm64","qemu","proxy","gzip"]});
+ "sing_box_version":core.version,"elf_sha256":core.sha(),"tests":["go","static-arm64","qemu","proxy","gzip"]});
     if mode == Mode::Full {
         let images = firmware::prepare(&tmp, &core, v)?;
+        info["zwrt_revision"] = json!(images.revision);
+        info["zwrt_release"] = json!(images.release);
         info["images"] = images.export(&stage)?;
     }
     fs::write(
@@ -174,6 +240,32 @@ pub(crate) fn run(mode: Mode, from: Option<&Path>, v: &Versions, id: &Commit) ->
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn revisions_require_history_and_the_pinned_commit() {
+        let sha = "c30d78536dc16669bb247e85bb5248e023d63c21";
+        assert!(valid_revision("r39309-c30d78536d", sha));
+        for rev in [
+            "r0-c30d78536d",
+            "r0+39309-c30d78536d",
+            "r39309-deadbeef01",
+            "unknown",
+        ] {
+            assert!(!valid_revision(rev, sha));
+        }
+    }
+
+    #[test]
+    #[ignore = "fetches the locked ZWRT tree and its commit history"]
+    fn locked_zwrt_history() -> Result<()> {
+        let src = Versions::read()?.zwrt;
+        let tmp = tempfile::tempdir()?;
+        let tree = tmp.path().join("zwrt");
+        get(&src, &tree, None)?;
+        let rev = zwrt_revision(&src, &tree)?;
+        eprintln!("locked ZWRT revision: {rev}");
+        Ok(())
+    }
+
     #[test]
     fn fetch_recovers_and_stops_after_three_attempts() {
         let mut attempts = 0;
