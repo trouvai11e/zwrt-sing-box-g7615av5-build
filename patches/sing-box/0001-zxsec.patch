@@ -4197,10 +4197,10 @@ index 0000000000000000000000000000000000000000..d2e3115c334edfa254d3cbde44c8335f
 +}
 diff --git a/common/zxsec/direct_scope_test.go b/common/zxsec/direct_scope_test.go
 new file mode 100644
-index 0000000000000000000000000000000000000000..3b53b91780bcc31e1dfe718893294e5ce827f6a7
+index 0000000000000000000000000000000000000000..4e0889460cea17b133520d235b6fad89350f9068
 --- /dev/null
 +++ b/common/zxsec/direct_scope_test.go
-@@ -0,0 +1,94 @@
+@@ -0,0 +1,96 @@
 +// SPDX-License-Identifier: MIT
 +package zxsec
 +
@@ -4254,7 +4254,9 @@ index 0000000000000000000000000000000000000000..3b53b91780bcc31e1dfe718893294e5c
 +			first := directRoute(t, ctx, tc.route)
 +			fallback := directRoute(t, ctx, `{"ip_cidr":"1.1.1.1","outbound":"`+tc.fallback+`"}`)
 +
-+			mgr := newDirectOffloadManager(true, directOffloadRefreshTTL, nil)
++			mgr := newDualDirectOffloadManager(true, directOffloadRefreshTTL, nil, func() (npuBatchTransport, error) {
++				return &mockNPUDirectTransport{}, nil
++			})
 +			mgr.ensureWorkerStarted()
 +			defer func() {
 +				mgr.stop()
