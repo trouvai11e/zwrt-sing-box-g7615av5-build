@@ -1,8 +1,25 @@
-# ZWRT · ZXHN G7615AV5
+# ZWRT · sing-box · ZXHN G7615AV5
 
 本仓只构建 `zte/zx279133/zte_g7615av5`，适用于带 Wi-Fi 的中兴 ZXHN G7615AV5。Rust 管理固定版本、补丁、编译、产物检查与交接。上游源码、工具链、个人配置和二进制都不入库。
 
 **刷机前先核对机型、硬件版本和恢复路径。** 构建成功不能证明设备可正常启动。正式镜像和临时救援镜像不能互换。本项目不执行刷写。
+
+## 针对 ZX279133 的 sing-box 优化
+
+本仓从 [sing-box 1.14.12](https://github.com/SagerNet/sing-box/tree/68c269c0f816ab3740a29f8531ba544e56694506) 构建 ARM64 静态程序，应用 [ZXSEC 补丁](patches/sing-box/0001-zxsec.patch)。正式固件内置这份程序和官方离线 Dashboard。单独下载的内核与同一次完整构建使用相同的二进制文件。
+
+| 处理环节 | G7615AV5 上的行为 |
+| --- | --- |
+| 硬件加解密 | 启动时探测 `/dev/zx279133-sec`。受支持的 AES 运算可交给 BTTL SEC 引擎。小数据块按阈值走软件路径，设备不可用时回退到软件实现。 |
+| TLS 传输 | 对满足条件的 TCP、TLS 1.3 和 AES-GCM 连接尝试使用 Linux kTLS 发送数据，减少用户态处理。是否生效取决于内核、驱动和实际协商的算法。 |
+| Shadowsocks | 兼容的 AEAD 和 AEAD-2022 连接沿用原协议握手，握手完成后可批量提交数据块，减少中间拷贝与系统调用。 |
+| NPU 直连 | 跟踪 sing-box 判定为直连的流量，将符合条件的公网目的地址批量同步给 NPU。排除内网、FakeIP 和依赖来源或端口的规则，避免将局部直连策略扩展到其他终端。 |
+| TUN 收发 | Linux 下根据协议栈和 MTU 自动选择 GSO 分段卸载，减少逐包处理。配置中无需添加已移除的 `gso` 字段。 |
+| 内存管理 | 读取系统内存，为小内存设备调整 Go 垃圾回收频率与内存软上限。显式配置和环境变量优先。例如识别为 512 MiB 档时，默认使用 `GOGC=50` 和 56 MiB 软上限。 |
+
+**如何确认加速生效**　先在 LuCI 的中兴诊断页面观察 NPU 路径和计数器，再结合 `logread | grep ZXSEC` 检查硬件探测及回退记录。若已配置受保护的本机诊断接口，可进一步核对 kTLS 和直连计数器，见[运行与回退](docs/operations.md)。实际吞吐量受节点协议、路由规则、驱动和链路限制，需在真机上测量。
+
+原生服务设置 `SINGBOX_NO_PRISM_NFT=1`，保留 NPU 直连同步，跳过 Prism 的动态 nftables 集合。首次启动时 Prism 默认关闭。用户提供有效配置后，sing-box 才会接管计划内的流量。
 
 ## 获取固件
 
@@ -56,6 +73,8 @@ CONFIG_PACKAGE_luci-i18n-ttyd-zh-cn=y
 
 ## 在 Ubuntu 24.04 构建
 
+默认打开 ccache。WSL 复用 `tmp/ccache`，GitHub Actions 在相同架构和版本锁下恢复缓存。重复构建时，未变化的 C/C++ 编译单元可以直接复用。首次构建需要填充缓存，下载、链接、镜像压缩和 Go 内核编译仍需单独执行。
+
 在大小写敏感的 Linux 文件系统工作，使用普通用户。需要 Git、sudo 和 rustup。先检查 [主机安装脚本](ci/host.sh)，它会通过 apt 安装构建依赖。rustup 使用仓库指定的工具链。Go 和 Zig 下载到项目临时目录，校验后使用。
 
 ```bash
@@ -73,10 +92,9 @@ cargo run --locked --release -- build full
 
 先在干净工作区执行 [批准的规范样例](spec/REVIEW.md)。临时目录中的第三方源码也可能被 rust-anything 扫描，不要修改它来绕过检查。参见 [CLI 规范](spec/SPEC.md)、[真实构建验收](spec/ACCEPTANCE.md) 和 [维护指南](docs/build.md)。
 
-## Contributors
+## 上游与许可
 
-- [trouvai11e](https://github.com/trouvai11e) 负责需求、行为规范审批、代码审查与发布。
-- Codex 协助实现与测试。涉及的提交保留共同作者署名。
-- `github-actions[bot]` 是手动工作流的自动化身份，负责构建、验证与创建草稿。
-
-详见 [贡献与上游归属](CONTRIBUTORS.md)。
+- [sing-box](https://github.com/SagerNet/sing-box/tree/68c269c0f816ab3740a29f8531ba544e56694506) 和 [定制内核许可](licenses/sing-box.txt)。保留补丁中的原始版权与 SPDX 信息。
+- [ZWRT](https://github.com/fxfall/ZWRT/tree/c30d78536dc16669bb247e85bb5248e023d63c21) 和其中的 Prism、OpenWrt 组件依各自许可证分发。
+- [官方 Dashboard](https://github.com/SagerNet/sing-box-dashboard/tree/32dbf1c247447a3bfd972c9f545c661ae12e7e56) 的静态资源与 licenses 目录一同打包。
+- ZWRT 的 NNP 微码另有[非商业分发条款](https://github.com/fxfall/ZWRT/blob/c30d78536dc16669bb247e85bb5248e023d63c21/package/firmware/zte/LICENSE.nnp-firmware)。保留原二进制、配套清单和声明。该提交的 zx279133 子目录与顶层 SHA256SUMS 记录不一致，构建以顶层记录和实际微码比对。公开发布前应核对所有组件的源码、声明和分发义务。
