@@ -5,7 +5,7 @@ ui=$(realpath "$2")
 test -s "$ui/index.html"
 test ! -e "$ui/.etag"
 work=$(mktemp -d)
-port=$((40000 + $$ % 18000))
+port=$((26000 + $$ % 6000))
 url="http://127.0.0.1:$port"
 jq -n --arg path "$ui" --argjson port "$port" '{
   services:[{type:"api",listen:"127.0.0.1",listen_port:$port,secret:"fixture-only",
