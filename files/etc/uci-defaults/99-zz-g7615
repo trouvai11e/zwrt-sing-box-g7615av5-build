@@ -1,0 +1,43 @@
+#!/bin/sh
+# Keep an explicitly configured fallback on upgrade. Do not start it implicitly.
+/etc/init.d/prism disable
+uci set prism.config.core_type=singbox
+uci set prism.config.singbox_core_path=/usr/bin/sing-box
+uci set prism.config.core_mode=builtin
+uci set prism.config.ui_type=sing-box-dashboard
+uci commit prism
+[ -f /tmp/g7615-new-network ] || exit 0
+. /lib/functions.sh
+drop_uplink() {
+    local name
+    config_get name "$1" name
+    [ "$name" = br-lan ] || return 0
+    uci -q del_list "network.$1.ports=lan1" || true
+}
+config_load network
+config_foreach drop_uplink device
+uci set network.lan.ipaddr=192.168.10.1
+uci set network.lan.netmask=255.255.255.0
+uci set network.lan.proto=static
+uci set network.lan.auto=1
+uci -q delete network.lan.ip6assign
+uci -q delete network.globals.ula_prefix
+uci set network.wan=interface
+uci set network.wan.device=lan1
+uci set network.wan.proto=dhcp
+uci set network.wan.ipv6=0
+uci set network.wan.auto=1
+uci -q delete network.wan6
+uci set dhcp.lan=dhcp
+uci set dhcp.lan.interface=lan
+uci set dhcp.lan.ignore=0
+uci set dhcp.lan.dhcpv4=server
+uci set dhcp.lan.ra=disabled
+uci set dhcp.lan.dhcpv6=disabled
+uci set dhcp.lan.ndp=disabled
+uci set dhcp.wan=dhcp
+uci set dhcp.wan.interface=wan
+uci set dhcp.wan.ignore=1
+uci commit network
+uci commit dhcp
+exit 0

@@ -1,0 +1,506 @@
+diff --git a/package/fxfall/luci-app-prism/htdocs/luci-static/resources/view/prism/diag.js b/package/fxfall/luci-app-prism/htdocs/luci-static/resources/view/prism/diag.js
+index 411cb56..285c052 100644
+--- a/package/fxfall/luci-app-prism/htdocs/luci-static/resources/view/prism/diag.js
++++ b/package/fxfall/luci-app-prism/htdocs/luci-static/resources/view/prism/diag.js
+@@ -226,7 +226,7 @@ return view.extend({
+ 						E('td', { 'class': 'td left' }, E('strong', {}, _('外部控制面板 UI'))),
+ 						E('td', { 'class': 'td left' }, [
+ 							st.ui_installed
+-								? api.badge('success', _('已安装 (') + (st.ui_type || 'metacubexd') + ')')
++								? api.badge('success', _('已安装 (') + (st.ui_type || 'sing-box-dashboard') + ')')
+ 								: api.badge('neutral', _('未安装静态面板')),
+ 							E('span', {}, _('目录：/etc/prism/ui（Mihomo 与 sing-box 共用 Clash API 面板）'))
+ 						])
+@@ -256,104 +256,6 @@ return view.extend({
+ 					E('tr', { 'class': 'tr' }, [
+ 						E('td', { 'class': 'td left' }, E('strong', {}, _('维护与更新动作'))),
+ 						E('td', { 'class': 'td left' }, E('div', { 'style': 'display:flex;flex-wrap:wrap;gap:6px;align-items:center;' }, [
+-							targetSelect,
+-							E('button', {
+-								'type': 'button',
+-								'class': 'btn cbi-button cbi-button-neutral',
+-								'click': function(ev) {
+-									ev.preventDefault();
+-									var targetCt = maintTargetCore || getActiveCoreType(latestSt);
+-									var targetLabel = coreTypeDisplay(targetCt);
+-									api.showBusyModal(_('检测核心版本'),
+-										_('正在保存源配置并查询 ') + targetLabel + _(' 远端最新发布信息…'));
+-									api.savePendingFormToUci(m).then(function() {
+-										return api.checkUpdate(
+-											getRepoForCoreType(targetCt),
+-											uci.get('prism', 'config', 'github_channel') || 'stable',
+-											uci.get('prism', 'config', 'github_proxy') || '',
+-											targetCt
+-										);
+-									}).then(function(r) {
+-										var ok = !!(r && r.ok !== false && r.remote_version && r.remote_version !== 'unavailable');
+-										var hasUp = ok && r.local_version !== r.remote_version;
+-										api.showResultModal(
+-											ok ? (targetLabel + _(' 版本检查结果')) : (targetLabel + _(' 版本检查失败')),
+-											ok,
+-											ok
+-												? (_('目标引擎：') + targetLabel +
+-												   _(' ｜ 本地版本：') + (r.local_version || _('未安装')) +
+-												   _(' ｜ 远端最新：') + r.remote_version +
+-												   (hasUp ? _('（可在线更新）') : _('（已是最新）')))
+-												: ((r && r.error) || _('无法连接远端发布接口，请检查网络或配置加速前缀。'))
+-										);
+-									}).catch(function(err) {
+-										api.showResultModal(_('检查异常'), false, String(err && err.message || err));
+-									});
+-								}
+-							}, _('检测目标核心更新')),
+-							E('button', {
+-								'type': 'button',
+-								'class': 'btn cbi-button cbi-button-action',
+-								'click': function(ev) {
+-									ev.preventDefault();
+-									var targetCt = maintTargetCore || getActiveCoreType(latestSt);
+-									var targetLabel = coreTypeDisplay(targetCt);
+-									api.showBusyModal(_('准备下载核心'),
+-										_('正在提交 ') + targetLabel + _(' 后台下载任务…'));
+-									api.savePendingFormToUci(m).then(function() {
+-										return api.downloadCoreStart(
+-											true,
+-											getRepoForCoreType(targetCt),
+-											uci.get('prism', 'config', 'github_channel') || 'stable',
+-											uci.get('prism', 'config', 'github_proxy') || '',
+-											targetCt
+-										);
+-									}).then(function(r) {
+-										if (r && r.ok === false) {
+-											api.showResultModal(_('无法启动核心下载'), false, r.error || _('已有任务正在运行。'));
+-											return;
+-										}
+-										pollCoreDownloadModal(targetCt);
+-									}).catch(function(err) {
+-										api.showResultModal(_('启动下载异常'), false, String(err && err.message || err));
+-									});
+-								}
+-							}, _('在线下载目标核心')),
+-							E('button', {
+-								'type': 'button',
+-								'class': 'btn cbi-button cbi-button-neutral',
+-								'click': function(ev) {
+-									ev.preventDefault();
+-									coreFileInput.value = '';
+-									coreFileInput.click();
+-								}
+-							}, _('上传本地核心 (自动识别双核)')),
+-							E('button', {
+-								'type': 'button',
+-								'class': 'btn cbi-button cbi-button-neutral',
+-								'click': function(ev) {
+-									ev.preventDefault();
+-									api.showBusyModal(_('正在更新控制面板 UI'), _('正在下载并部署静态管理面板资源…'));
+-									api.savePendingFormToUci(m).then(function() {
+-										var uiType = uci.get('prism', 'config', 'ui_type') || 'metacubexd';
+-										var proxy = uci.get('prism', 'config', 'github_proxy') || '';
+-										return api.action('download_ui', uiType, proxy);
+-									}).then(function(r) {
+-										return refreshMaintStatus().then(function() {
+-											var ok = !!(r && r.ok !== false);
+-											api.showResultModal(
+-												ok ? _('控制面板 UI 已就绪') : _('控制面板更新失败'),
+-												ok,
+-												ok
+-													? (_('已部署面板类型：') + ((r && r.ui_type) || uci.get('prism', 'config', 'ui_type') || 'metacubexd'))
+-													: ((r && r.error) || _('面板压缩包下载或解压失败。'))
+-											);
+-										});
+-									}).catch(function(err) {
+-										api.showResultModal(_('更新面板异常'), false, String(err && err.message || err));
+-									});
+-								}
+-							}, _('更新控制面板 UI')),
+ 							E('button', {
+ 								'type': 'button',
+ 								'class': 'btn cbi-button cbi-button-negative',
+@@ -404,45 +306,12 @@ return view.extend({
+ 		m = new form.Map('prism', _('运行诊断与组件维护'),
+ 			_('提供 Mihomo / sing-box 双核与面板生命周期维护、实时运行日志检索及内核数据面完整链路自检报告。'));
+ 
+-		var s = m.section(form.NamedSection, 'config', 'main', _('组件路径与下载源参数'));
++		var s = m.section(form.NamedSection, 'config', 'main', _('资源下载参数'));
+ 		s.addremove = false;
+ 		s.anonymous = true;
+ 
+ 		var o;
+ 
+-		o = s.option(form.ListValue, 'core_mode', _('核心管理模式'));
+-		o.value('github', _('远端仓库托管 (/etc/prism/core/)'));
+-		o.value('custom', _('自定义外部二进制路径'));
+-		o.default = 'github';
+-
+-		o = s.option(form.Value, 'core_path', _('Mihomo 核心路径'));
+-		o.default = '/etc/prism/core/mihomo';
+-		o.depends('core_mode', 'custom');
+-
+-		o = s.option(form.Value, 'singbox_core_path', _('sing-box 核心路径'));
+-		o.default = '/etc/prism/core/sing-box';
+-		o.depends('core_mode', 'custom');
+-
+-		o = s.option(form.ListValue, 'ui_type', _('外部控制面板样式'));
+-		o.value('metacubexd', 'MetaCubeXD (现代轻量默认，免 unzip)');
+-		o.value('zashboard', 'Zashboard (高密度监控视图)');
+-		o.default = 'metacubexd';
+-
+-		o = s.option(form.Value, 'github_repo', _('Mihomo 上游仓库标识'),
+-			_('当激活 Mihomo 内核时用于在线检查与下载。'));
+-		o.default = 'v62p7w24s9-pixel/mihomo-zte';
+-		o.value('v62p7w24s9-pixel/mihomo-zte', 'v62p7w24s9-pixel/mihomo-zte（BTTL SEC 硬件加速适配源，默认）');
+-		o.value('MetaCubeX/mihomo', 'MetaCubeX/mihomo（官方标准源）');
+-
+-		o = s.option(form.Value, 'singbox_github_repo', _('sing-box 上游仓库标识'),
+-			_('当激活 sing-box 内核时用于在线检查与下载，也可直接使用上方“上传本地核心”安装定制编译版 sing-box-linux-arm64-zte（或 .gz）。'));
+-		o.default = 'v62p7w24s9-pixel/sing-box-zte';
+-		o.value('v62p7w24s9-pixel/sing-box-zte', 'v62p7w24s9-pixel/sing-box-zte（BTTL SEC 硬件加速轻量化无 UPX 适配源，默认）');
+-		o.value('SagerNet/sing-box', 'SagerNet/sing-box（官方标准源）');
+-
+-		o = s.option(form.ListValue, 'github_channel', _('核心发布通道'));
+-		o.value('stable', _('稳定正式版 (Stable)'));
+-		o.value('alpha', _('预览测试版 (Alpha)'));
+ 		o.default = 'stable';
+ 
+ 		o = s.option(form.Value, 'github_proxy', _('GitHub 资源加速前缀'),
+diff --git a/package/fxfall/luci-app-prism/htdocs/luci-static/resources/view/prism/service.js b/package/fxfall/luci-app-prism/htdocs/luci-static/resources/view/prism/service.js
+index 815d7f8..6c94177 100644
+--- a/package/fxfall/luci-app-prism/htdocs/luci-static/resources/view/prism/service.js
++++ b/package/fxfall/luci-app-prism/htdocs/luci-static/resources/view/prism/service.js
+@@ -636,11 +636,9 @@ return view.extend({
+ 			_('开启后由系统进程守护托管运行，并按路由策略接管指定网络流量。'));
+ 		bindFlag(enabledOption);
+ 
+-		o = s.taboption('general', form.ListValue, 'core_type', _('转发引擎内核'),
+-			_('支持在 Mihomo 与轻量化定制 sing-box 引擎间无缝热切换，共享同一套 nftables 防火墙、黑白名单 ACL 与 NPU / SEC 硬件加速链路。'));
+-		o.value('mihomo', _('Mihomo 内核（YAML 配置，完整策略组生态）'));
+-		o.value('singbox', _('sing-box 内核（JSON 配置，超低内存精简引擎）'));
+-		o.default = 'mihomo';
++		o = s.taboption('general', form.ListValue, 'core_type', _('转发引擎内核'));
++		o.value('singbox', 'sing-box ZXSEC');
++		o.default = 'singbox';
+ 
+ 		o = s.taboption('general', form.ListValue, 'mode', _('路由运行模式'));
+ 		o.value('rule', _('规则路由 (Rule — 按策略与区域规则判定)'));
+diff --git a/package/fxfall/luci-app-prism/root/etc/config/prism b/package/fxfall/luci-app-prism/root/etc/config/prism
+index 7aa7188..e2b13e3 100644
+--- a/package/fxfall/luci-app-prism/root/etc/config/prism
++++ b/package/fxfall/luci-app-prism/root/etc/config/prism
+@@ -1,17 +1,14 @@
+ config main 'config'
+ 	option enabled '0'
+-	option core_type 'mihomo'
++	option core_type 'singbox'
+ 	option mode 'rule'
+ 	option log_level 'warning'
+-	option ipv6 '1'
+-	option core_mode 'github'
+-	option core_path '/etc/prism/core/mihomo'
+-	option singbox_core_path '/etc/prism/core/sing-box'
+-	option github_repo 'v62p7w24s9-pixel/mihomo-zte'
+-	option singbox_github_repo 'v62p7w24s9-pixel/sing-box-zte'
++	option ipv6 '0'
++	option core_mode 'builtin'
++	option singbox_core_path '/usr/bin/sing-box'
+ 	option github_channel 'stable'
+ 	option github_proxy ''
+-	option ui_type 'metacubexd'
++	option ui_type 'sing-box-dashboard'
+ 	option plugin_repo ''
+ 	option storage_dir '/etc/prism'
+ 	option npu_offload '1'
+@@ -36,7 +33,7 @@ config main 'config'
+ 	option singbox_sub_ua 'sing-box'
+ 	option sub_auto_update '0'
+ 	option sub_update_hour '4'
+-	option override_enable '1'
++	option override_enable '0'
+ 	option sniffer_enable '1'
+ 	option fakeip_v4 '198.18.0.0/15'
+ 	option fakeip_v6 'fc00::/18'
+diff --git a/package/fxfall/luci-app-prism/root/etc/init.d/prism b/package/fxfall/luci-app-prism/root/etc/init.d/prism
+index c34ed69..27bdaf0 100755
+--- a/package/fxfall/luci-app-prism/root/etc/init.d/prism
++++ b/package/fxfall/luci-app-prism/root/etc/init.d/prism
+@@ -198,6 +198,7 @@ boot() {
+ }
+ 
+ start_service() {
++	[ ! -e /var/run/sb-native.active ] || return 1
+ 	local enabled core_bin core_type npu_offload sec_offload ktls_tx sqm_tunnel_qos
+ 	kill_stale_postup
+ 
+@@ -208,11 +209,7 @@ start_service() {
+ 		return 0
+ 	fi
+ 
+-	config_get core_type config core_type "mihomo"
+-	case "$core_type" in
+-		singbox|sing-box) core_type="singbox" ;;
+-		*) core_type="mihomo" ;;
+-	esac
++	core_type=singbox
+ 	config_get_bool npu_offload config npu_offload 1
+ 	config_get_bool sec_offload config sec_offload 1
+ 	config_get_bool ktls_tx config ktls_tx 1
+@@ -295,6 +292,7 @@ start_service() {
+ }
+ 
+ stop_service() {
++	[ ! -e /var/run/sb-native.active ] || return 0
+ 	if [ -f "$RUNTIME_DIR/applied.state" ]; then
+ 		STOPPING_TUN_DEV="$(sed -n 's/^tun=//p' "$RUNTIME_DIR/applied.state" 2>/dev/null | head -n 1)"
+ 	fi
+@@ -308,6 +306,7 @@ reload_service() {
+ }
+ 
+ service_stopped() {
++	[ ! -e /var/run/sb-native.active ] || return 0
+ 	wait_core_stopped
+ 	"$PROG_CTL" flush-mem >/dev/null 2>&1 || true
+ 	procd_open_service "$(basename "${basescript:-$initscript}")" "$initscript"
+diff --git a/package/fxfall/luci-app-prism/root/usr/libexec/prism/prism-ctl b/package/fxfall/luci-app-prism/root/usr/libexec/prism/prism-ctl
+index af7c81b..15cc911 100755
+--- a/package/fxfall/luci-app-prism/root/usr/libexec/prism/prism-ctl
++++ b/package/fxfall/luci-app-prism/root/usr/libexec/prism/prism-ctl
+@@ -1,4 +1,9 @@
+ #!/bin/sh
++# Never let a dormant Prism instance tear down native policy routing.
++case "$1" in
++	down|core-down|fw-heal|fw-reload|prepare|post-up|flush-mem)
++		[ ! -e /var/run/sb-native.active ] || exit 0 ;;
++esac
+ # SPDX-License-Identifier: MIT
+ # Prism routing controller, YAML profile mixin, FW4 nftables ACL,
+ # flash-store persistence, NPU direct-TUN bridge, and core manager.
+@@ -909,27 +914,19 @@ ipv6_to_proc_hex_re() {
+ load_uci_cfg() {
+ 	config_load prism
+ 	config_get_bool CFG_ENABLED config enabled 0
+-	config_get CFG_CORE_TYPE config core_type "mihomo"
+-	case "$CFG_CORE_TYPE" in
+-		singbox|sing-box) CFG_CORE_TYPE="singbox" ;;
+-		*) CFG_CORE_TYPE="mihomo" ;;
+-	esac
++	CFG_CORE_TYPE="singbox"
+ 	config_get CFG_MODE config mode "rule"
+ 	config_get CFG_LOG_LEVEL config log_level "warning"
+ 	config_get_bool CFG_IPV6 config ipv6 1
+ 	config_get CFG_DNS_V6 config dns_ipv6 "inherit"
+-	config_get CFG_CORE_MODE config core_mode "github"
++	CFG_CORE_MODE="builtin"
+ 	config_get CFG_MIHOMO_CORE_PATH config core_path "/etc/prism/core/mihomo"
+-	config_get CFG_SINGBOX_CORE_PATH config singbox_core_path "/etc/prism/core/sing-box"
++	CFG_SINGBOX_CORE_PATH="/usr/bin/sing-box"
+ 	config_get CFG_MIHOMO_GH_REPO config github_repo "v62p7w24s9-pixel/mihomo-zte"
+ 	config_get CFG_SINGBOX_GH_REPO config singbox_github_repo "v62p7w24s9-pixel/sing-box-zte"
+ 	config_get CFG_GH_CHANNEL config github_channel "stable"
+ 	config_get CFG_GH_PROXY config github_proxy ""
+-	config_get CFG_UI_TYPE config ui_type "metacubexd"
+-	case "$CFG_UI_TYPE" in
+-		zashboard) ;;
+-		*) CFG_UI_TYPE="metacubexd" ;;
+-	esac
++	CFG_UI_TYPE="sing-box-dashboard"
+ 	config_get CFG_PLUGIN_REPO config plugin_repo ""
+ 	config_get CFG_STORAGE config storage_dir "/etc/prism"
+ 	config_get_bool CFG_NPU config npu_offload 1
+@@ -1161,24 +1158,8 @@ safe_profile_target_path() {
+ }
+ 
+ resolve_core_bin() {
+-	[ "${UCI_CFG_LOADED:-0}" = "1" ] || load_uci_cfg
+-	local c
+-	if [ "$CFG_CORE_TYPE" = "singbox" ]; then
+-		for c in "$CFG_CORE_PATH" "/etc/prism/core/sing-box" "/usr/bin/sing-box" "/usr/sbin/sing-box"; do
+-			if [ -n "$c" ] && [ -x "$c" ]; then
+-				printf '%s\n' "$c"
+-				return 0
+-			fi
+-		done
+-	else
+-		for c in "$CFG_CORE_PATH" "/etc/prism/core/mihomo" "/usr/bin/mihomo" "/usr/sbin/mihomo"; do
+-			if [ -n "$c" ] && [ -x "$c" ]; then
+-				printf '%s\n' "$c"
+-				return 0
+-			fi
+-		done
+-	fi
+-	return 1
++	[ -x /usr/bin/sing-box ] || return 1
++	echo /usr/bin/sing-box
+ }
+ 
+ normalize_github_repo() {
+@@ -1573,18 +1554,7 @@ strip_ui_fonts() {
+ 	\) -exec rm -f {} \; 2>/dev/null || true
+ }
+ 
+-resolve_ui_url() {
+-	local ui_type="${1:-$CFG_UI_TYPE}" proxy="${2:-$CFG_GH_PROXY}" base_url
+-	case "$ui_type" in
+-		zashboard)
+-			base_url="https://github.com/Zephyruso/zashboard/releases/latest/download/dist-no-fonts.zip"
+-			;;
+-		*)
+-			base_url="https://github.com/MetaCubeX/metacubexd/releases/latest/download/compressed-dist.tgz"
+-			;;
+-	esac
+-	apply_github_proxy "$proxy" "$base_url"
+-}
++resolve_ui_url() { return 0; }
+ 
+ profile_uses_geosite() {
+ 	local f="${1:-$CFG_PROFILE}"
+@@ -1636,7 +1606,7 @@ hydrate_reserved_mem() {
+ 	mkdir -p "$RUNTIME_DIR" "$CFG_STORAGE/profiles" "$CFG_STORAGE/core" "$CFG_STORAGE/store" "$CFG_STORAGE/ui" "$CFG_STORAGE/geodata"
+ 
+ 	[ -L "$RUNTIME_DIR/ui" ] || rm -rf "$RUNTIME_DIR/ui" 2>/dev/null || true
+-	ln -sfn "$CFG_STORAGE/ui" "$RUNTIME_DIR/ui"
++	ln -sfn /usr/share/sing-box-dashboard "$RUNTIME_DIR/ui"
+ 	strip_ui_fonts "$CFG_STORAGE/ui"
+ 
+ 	# Persist Mihomo rule-providers/proxy-providers relative directories (e.g.
+@@ -4091,23 +4061,8 @@ validate_json_profile_structure() {
+ }
+ 
+ resolve_core_bin_for_type() {
+-	local want_type="${1:-$CFG_CORE_TYPE}" c
+-	if [ "$want_type" = "singbox" ]; then
+-		for c in "$CFG_SINGBOX_CORE_PATH" "/etc/prism/core/sing-box" "/usr/bin/sing-box" "/usr/sbin/sing-box"; do
+-			if [ -n "$c" ] && [ -x "$c" ]; then
+-				printf '%s\n' "$c"
+-				return 0
+-			fi
+-		done
+-	else
+-		for c in "$CFG_MIHOMO_CORE_PATH" "/etc/prism/core/mihomo" "/usr/bin/mihomo" "/usr/sbin/mihomo"; do
+-			if [ -n "$c" ] && [ -x "$c" ]; then
+-				printf '%s\n' "$c"
+-				return 0
+-			fi
+-		done
+-	fi
+-	return 1
++	[ "$1" = singbox ] || return 1
++	resolve_core_bin
+ }
+ 
+ cmd_update_sub() {
+@@ -4295,7 +4250,7 @@ cmd_validate_profile() {
+ 			return 1
+ 		fi
+ 		mkdir -p "$test_dir"
+-		ln -sfn "$CFG_STORAGE/ui" "$test_dir/ui"
++		ln -sfn /usr/share/sing-box-dashboard "$test_dir/ui"
+ 		local gf
+ 		for gf in "$CFG_STORAGE/geodata"/*.srs "$CFG_STORAGE/geodata"/*.db \
+ 		          "$RUNTIME_DIR"/*.srs "$RUNTIME_DIR"/*.db; do
+@@ -4340,7 +4295,7 @@ cmd_validate_profile() {
+ 			return 0
+ 		fi
+ 		mkdir -p "$test_dir"
+-		ln -sfn "$CFG_STORAGE/ui" "$test_dir/ui"
++		ln -sfn /usr/share/sing-box-dashboard "$test_dir/ui"
+ 		local gf
+ 		for gf in "$CFG_STORAGE/geodata"/*.metadb "$CFG_STORAGE/geodata"/*.mmdb "$CFG_STORAGE/geodata"/*.dat "$CFG_STORAGE/geodata"/*.mrs \
+ 		          "$RUNTIME_DIR"/*.metadb "$RUNTIME_DIR"/*.mmdb "$RUNTIME_DIR"/*.dat "$RUNTIME_DIR"/*.mrs; do
+@@ -4962,6 +4917,7 @@ verify_and_stage_core_elf() {
+ }
+ 
+ cmd_install_core() {
++	echo "Built-in sing-box and Dashboard are managed by firmware" >&2; return 1
+ 	load_uci_cfg
+ 	mkdir -p "$RUNTIME_DIR"
+ 	local src_file="${1:-}" orig_name="${2:-}" restart_flag="${3:-0}" req_type="${4:-auto}"
+@@ -5250,6 +5206,7 @@ parse_gh_overrides() {
+ }
+ 
+ cmd_check_update() {
++	echo "Built-in sing-box and Dashboard are managed by firmware" >&2; return 1
+ 	load_uci_cfg
+ 	mkdir -p "$RUNTIME_DIR"
+ 	local repo_arg="${1:-}" chan_arg="${2:-}" proxy_arg="${3:-}" core_type_arg="${4:-}"
+@@ -5447,10 +5404,12 @@ run_core_download_pipeline() {
+ }
+ 
+ cmd_download_core() {
++	echo "Built-in sing-box and Dashboard are managed by firmware" >&2; return 1
+ 	run_core_download_pipeline "${1:-0}" "${2:-}" "${3:-}" "${4:-}" 0 "${5:-}"
+ }
+ 
+ cmd_download_core_worker() {
++	echo "Built-in sing-box and Dashboard are managed by firmware" >&2; return 1
+ 	mkdir -p "$RUNTIME_DIR"
+ 	printf '%s\n' "$$" > "$CORE_DL_PID_FILE"
+ 	trap 'rm -f "$CORE_DL_PID_FILE" "$CORE_DL_TMP_REF"' EXIT INT TERM
+@@ -5458,6 +5417,7 @@ cmd_download_core_worker() {
+ }
+ 
+ cmd_download_core_start() {
++	echo "Built-in sing-box and Dashboard are managed by firmware" >&2; return 1
+ 	load_uci_cfg
+ 	mkdir -p "$RUNTIME_DIR"
+ 	local restart_flag="${1:-0}" repo_arg="${2:-}" chan_arg="${3:-}" proxy_arg="${4:-}" core_type_arg="${5:-}"
+@@ -5600,6 +5560,7 @@ extract_ui_archive() {
+ }
+ 
+ cmd_download_ui() {
++	echo "Built-in sing-box and Dashboard are managed by firmware" >&2; return 1
+ 	local req_ui_type="${1:-}" req_proxy="${2:-}"
+ 	load_uci_cfg
+ 	mkdir -p "$RUNTIME_DIR" "$CFG_STORAGE/ui"
+@@ -5640,7 +5601,7 @@ cmd_download_ui() {
+ 		return 1
+ 	fi
+ 	rm -f "$tmp_arc"
+-	ln -sfn "$CFG_STORAGE/ui" "$RUNTIME_DIR/ui"
++	ln -sfn /usr/share/sing-box-dashboard "$RUNTIME_DIR/ui"
+ 	log_msg "installed slim ${ui_label} control panel UI to $CFG_STORAGE/ui"
+ 	json_init
+ 	json_add_boolean ok 1
+@@ -5671,7 +5632,7 @@ cmd_diag() {
+ 	fi
+ 	printf 'dnsmasq min_cache_ttl: %s\n' "$(uci -q get dhcp.@dnsmasq[0].min_cache_ttl 2>/dev/null || echo '(unset)')"
+ 	printf 'Port %s listening: %s\n' "$CFG_CTRL_PORT" "$(is_tcp_port_listening "$CFG_CTRL_PORT" && echo 'YES' || echo 'NO')"
+-	printf 'Local UI index.html: %s\n' "$( [ -f "$CFG_STORAGE/ui/index.html" ] && echo 'PRESENT' || echo 'MISSING' )"
++	printf 'Local UI index.html: %s\n' "$( [ -f "/usr/share/sing-box-dashboard/index.html" ] && echo 'PRESENT' || echo 'MISSING' )"
+ 	printf '/dev/net/tun: %s\n' "$(ls -l /dev/net/tun 2>&1 || true)"
+ 	if [ -s "$RUNTIME_DIR/last_error.log" ]; then
+ 		printf 'Last Error: %s\n' "$(cat "$RUNTIME_DIR/last_error.log" 2>/dev/null)"
+@@ -5747,7 +5708,7 @@ cmd_status() {
+ 	fi
+ 
+ 	is_tcp_port_listening "$CFG_CTRL_PORT" && ctrl_up=1
+-	if [ -f "$CFG_STORAGE/ui/index.html" ] || [ -f "$RUNTIME_DIR/ui/index.html" ]; then
++	if [ -f "/usr/share/sing-box-dashboard/index.html" ] || [ -f "$RUNTIME_DIR/ui/index.html" ]; then
+ 		ui_ok=1
+ 	fi
+ 	[ -s "$RUNTIME_DIR/last_error.log" ] && last_err="$(head -n 1 "$RUNTIME_DIR/last_error.log" 2>/dev/null || true)"
+diff --git a/package/fxfall/luci-app-prism/root/usr/libexec/prism/prism-json.uc b/package/fxfall/luci-app-prism/root/usr/libexec/prism/prism-json.uc
+index 46d857f..8b22ced 100755
+--- a/package/fxfall/luci-app-prism/root/usr/libexec/prism/prism-json.uc
++++ b/package/fxfall/luci-app-prism/root/usr/libexec/prism/prism-json.uc
+@@ -670,7 +670,6 @@ let tproxy_port = int(getenv('PRISM_TPROXY_PORT') || '7893');
+ let dns_port = int(getenv('PRISM_DNS_PORT') || '1053');
+ let ctrl_port = int(getenv('PRISM_CTRL_PORT') || '9090');
+ let ctrl_secret = getenv('PRISM_CTRL_SECRET') || '';
+-let ui_url = getenv('PRISM_UI_URL') || '';
+ let routing_mark = int(getenv('PRISM_ROUTING_MARK') || '1639');
+ let sniffer_en = (getenv('PRISM_SNIFFER') || '1') == '1';
+ let bypass_cn = (getenv('PRISM_BYPASS_CN') || '1') == '1';
+@@ -1670,13 +1669,11 @@ exp_obj.cache_file = {
+ 
+ let clash_api_obj = {
+ 	external_controller: '0.0.0.0:' + ctrl_port,
+-	external_ui: runtime_dir + '/ui',
++	external_ui: '/usr/share/sing-box-dashboard',
+ 	default_mode: cfg_mode,
+ 	access_control_allow_origin: [ '*' ],
+ 	access_control_allow_private_network: true
+ };
+-if (ui_url != '')
+-	clash_api_obj.external_ui_download_url = ui_url;
+ if (ctrl_secret != '')
+ 	clash_api_obj.secret = ctrl_secret;
+ exp_obj.clash_api = clash_api_obj;

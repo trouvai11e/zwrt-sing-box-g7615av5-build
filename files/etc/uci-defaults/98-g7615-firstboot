@@ -1,0 +1,5 @@
+#!/bin/sh
+# Capture the upstream first-boot state before 99-zte-onu-network records it.
+[ "$(uci -q get 'system.@system[0].zte_onu_net_init')" = 1 ] ||
+    touch /tmp/g7615-new-network
+exit 0

@@ -1,0 +1,7 @@
+# Included inside table inet fw4. No port is opened by this chain.
+chain sb_dashboard_guard {
+    type filter hook input priority -5; policy accept;
+    iifname "lo" return
+    iifname "br-lan" ip saddr 192.168.10.0/24 ip daddr 192.168.10.1 tcp dport 9095 return
+    tcp dport 9095 drop
+}
