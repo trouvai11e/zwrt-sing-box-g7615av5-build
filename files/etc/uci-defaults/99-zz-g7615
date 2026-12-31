@@ -7,6 +7,11 @@ uci set prism.config.core_mode=builtin
 uci set prism.config.ui_type=sing-box-dashboard
 uci commit prism
 [ -f /tmp/g7615-new-network ] || exit 0
+# Run after the upstream Design default. Preserve existing LuCI choices on upgrades.
+if uci -q get luci.themes.Argon >/dev/null; then
+    uci set luci.main.mediaurlbase=/luci-static/argon
+    uci commit luci
+fi
 . /lib/functions.sh
 drop_uplink() {
     local name

@@ -50,10 +50,10 @@ boot() {
 }
 prior=1
 boot
-! grep -Eq 'network\.|dhcp\.' "$log" || exit 1
+! grep -Eq 'network\.|mediaurlbase|dhcp\.' "$log" || exit 1
 prior=0
 boot
-for key in 'network.bridge.ports=lan1' 'network.wan.device=lan1' 'network.wan.proto=dhcp' \
+for key in 'luci.main.mediaurlbase=/luci-static/argon' 'network.bridge.ports=lan1' 'network.wan.device=lan1' 'network.wan.proto=dhcp' \
     'network.lan.ipaddr=192.168.10.1' 'dhcp.lan.ra=disabled' 'dhcp.lan.dhcpv6=disabled' 'delete network.wan6'; do
     grep -Fq "$key" "$log"
 done

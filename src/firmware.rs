@@ -66,17 +66,27 @@ fn overlay(src: &Path, dest: &Path) -> Result<()> {
 fn config(tree: &Path, normal: bool) -> Result<()> {
     let mut contents = fs::read_to_string("configs/g7615av5.config")?;
     if !normal {
+        let (base, _) = contents
+            .split_once("\n# @sysupgrade\n")
+            .context("missing rescue configuration boundary")?;
+        contents = base.to_owned();
         contents = contents.replace(
             "CONFIG_PACKAGE_luci-app-prism=y",
             "# CONFIG_PACKAGE_luci-app-prism is not set",
         );
     }
-    fs::write(tree.join(".config"), contents)?;
+    fs::write(tree.join(".config"), &contents)?;
     execute(
         Command::new("make").current_dir(tree).arg("defconfig"),
         "defconfig",
     )?;
     let cfg = fs::read_to_string(tree.join(".config"))?;
+    for key in contents
+        .lines()
+        .filter(|s| s.starts_with("CONFIG_") && s.ends_with("=y"))
+    {
+        ensure!(cfg.lines().any(|s| s == key), "defconfig dropped {key}");
+    }
     let devices: Vec<_> = cfg
         .lines()
         .filter(|s| s.starts_with("CONFIG_TARGET_") && s.contains("_DEVICE_") && s.ends_with("=y"))
@@ -106,6 +116,9 @@ pub(crate) fn prepare(tmp: &Path, core: &VerifiedCore, v: &Versions) -> Result<I
     let dl = env::current_dir()?.join("tmp/dl");
     fs::create_dir_all(&dl)?;
     symlink(&dl, tree.join("dl"))?;
+    let cache = env::current_dir()?.join("tmp/ccache");
+    fs::create_dir_all(&cache)?;
+    symlink(cache, tree.join(".ccache"))?;
     let feedfile = fs::read_to_string(tree.join("feeds.conf.default"))?;
     let feeds: Vec<_> = feedfile.lines().filter(|s| s.starts_with("src-")).collect();
     ensure!(
@@ -142,6 +155,7 @@ pub(crate) fn prepare(tmp: &Path, core: &VerifiedCore, v: &Versions) -> Result<I
         execute(
             Command::new("make")
                 .current_dir(&tree)
+                .env("CCACHE_MAXSIZE", "2G")
                 .args(["-j4", target]),
             target,
         )
@@ -153,14 +167,16 @@ pub(crate) fn prepare(tmp: &Path, core: &VerifiedCore, v: &Versions) -> Result<I
     fs::copy(unique(&bin, "-initramfs.itb")?, &rescue)?;
     image::rescue(&rescue, tmp)?;
     // Keep a separate upstream recovery image before applying the normal rootfs.
-    let patch = env::current_dir()?.join("patches/zwrt/0001-prism.patch");
-    execute(
-        Command::new("git")
-            .current_dir(&tree)
-            .args(["apply", "--index"])
-            .arg(patch),
-        "Prism patch",
-    )?;
+    for name in ["0001-prism.patch", "0002-fwupdate.patch"] {
+        let patch = env::current_dir()?.join("patches/zwrt").join(name);
+        execute(
+            Command::new("git")
+                .current_dir(&tree)
+                .args(["apply", "--index"])
+                .arg(patch),
+            name,
+        )?;
+    }
     let ui = tmp.join("dashboard");
     get(&v.dashboard, &ui, None)?;
     execute(
@@ -172,6 +188,9 @@ pub(crate) fn prepare(tmp: &Path, core: &VerifiedCore, v: &Versions) -> Result<I
     )?;
     let files = tree.join("files");
     overlay(Path::new("files"), &files)?;
+    let version = files.join("usr/share/g7615av5");
+    fs::create_dir_all(&version)?;
+    fs::write(version.join("build-tag"), format!("{}\n", build_tag()?))?;
     overlay(&ui, &files.join("usr/share/sing-box-dashboard"))?;
     let actual = files.join("usr/libexec/sing-box-zxsec/sing-box");
     fs::create_dir_all(actual.parent().context("core path")?)?;
@@ -187,6 +206,20 @@ pub(crate) fn prepare(tmp: &Path, core: &VerifiedCore, v: &Versions) -> Result<I
     make("world")?;
     let upgrade = unique(&bin, "-squashfs-sysupgrade.bin")?;
     image::upgrade(&upgrade, tmp, &tree, core, &ui)?;
+    let manifest = fs::read_to_string(unique(&bin, ".manifest")?)?;
+    for line in fs::read_to_string("configs/g7615av5.config")?.lines() {
+        if let Some(name) = line
+            .strip_prefix("CONFIG_PACKAGE_")
+            .and_then(|l| l.strip_suffix("=y"))
+        {
+            ensure!(
+                manifest
+                    .lines()
+                    .any(|row| row.split_whitespace().next() == Some(name)),
+                "firmware manifest missing {name}"
+            );
+        }
+    }
     let config = bin.join("config.buildinfo");
     ensure!(
         fs::read_to_string(&config)?.contains("CONFIG_TARGET_zte_zx279133_DEVICE_zte_g7615av5=y"),
@@ -197,4 +230,21 @@ pub(crate) fn prepare(tmp: &Path, core: &VerifiedCore, v: &Versions) -> Result<I
         rescue,
         config,
     })
+}
+
+// GitHub uses the same run ID across retries. Zero denotes a WSL-only build.
+pub(crate) fn build_tag() -> Result<String> {
+    let id = match env::var("GITHUB_RUN_ID") {
+        Ok(raw) => {
+            let id = raw.parse::<u64>()?;
+            ensure!(
+                (1..1_000_000_000_000_000).contains(&id) && id.to_string() == raw,
+                "invalid run ID"
+            );
+            id
+        }
+        Err(env::VarError::NotPresent) if env::var_os("GITHUB_ACTIONS").is_none() => 0,
+        Err(err) => return Err(err.into()),
+    };
+    Ok(format!("g7615av5-full-{id}"))
 }

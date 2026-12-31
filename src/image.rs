@@ -159,6 +159,22 @@ pub(crate) fn upgrade(
             .arg("dev/console"),
         "SquashFS",
     )?;
+    ensure!(
+        fs::read_to_string(root.join("usr/share/g7615av5/build-tag"))?.trim()
+            == crate::firmware::build_tag()?,
+        "wrong firmware release tag"
+    );
+    if root.join("usr/sbin/fwupdate").exists() {
+        contains(
+            &root,
+            "usr/sbin/fwupdate",
+            "trouvai11e/zwrt-sing-box-g7615av5-build",
+        )?;
+        execute(
+            Command::new("bash").arg("tests/fwupdate.sh").arg(&root),
+            "firmware release policy",
+        )?;
+    }
     let real = "/usr/libexec/sing-box-zxsec/sing-box";
     let bin = root.join(&real[1..]);
     ensure!(

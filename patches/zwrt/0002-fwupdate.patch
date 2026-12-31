@@ -1,0 +1,418 @@
+diff --git a/package/utils/fwupdate/files/fwupdate.config b/package/utils/fwupdate/files/fwupdate.config
+index 542537f..5bad821 100644
+--- a/package/utils/fwupdate/files/fwupdate.config
++++ b/package/utils/fwupdate/files/fwupdate.config
+@@ -1,10 +1,5 @@
+ config fwupdate 'main'
+ 	option auto_check '1'
+-	option repo 'cnjn/immortalwrt'
+-	# Single keyword to match the firmware image name for this device.
+-	# Leave empty to auto-detect from /tmp/sysinfo/board_name and /tmp/sysinfo/model.
+-	#option device_match ''
+-	# Prefix for the image download, e.g. 'https://ghfast.top/'
+-	#option mirror ''
+-	# HTTP proxy for curl, e.g. 'http://192.168.5.2:7890'
+-	#option proxy ''
++	# The checker pins this repository even after a configuration restore.
++	option repo 'trouvai11e/zwrt-sing-box-g7615av5-build'
++	#option proxy 'http://192.168.10.2:7890'
+diff --git a/package/utils/fwupdate/files/fwupdate.uc b/package/utils/fwupdate/files/fwupdate.uc
+index 1d9caeb..e43c49a 100755
+--- a/package/utils/fwupdate/files/fwupdate.uc
++++ b/package/utils/fwupdate/files/fwupdate.uc
+@@ -4,13 +4,8 @@
+ // Look for a newer firmware among the GitHub releases of this build and
+ // install it.
+ //
+-// Releases are scanned for an image that matches this device's model and whose
+-// name ends in the revision the build reports in DISTRIB_REVISION, for example
+-// zwrt-zte-zx279133-skyworth_sk-d840n-r38035-d301503f3e.bin. The number after
+-// the "r" counts the commits of the tree, so a larger number is a newer
+-// firmware; the tag and the title of the release are free text.
+-// The model is taken from /tmp/sysinfo/board_name and /tmp/sysinfo/model, or
+-// from the single keyword in UCI fwupdate.main.device_match when set.
++// This board accepts only published g7615av5-full-<run id> releases from
++// the build repository. The upstream ZWRT revision can span many builds.
+ //
+ //   fwupdate status              what is known, as JSON
+ //   fwupdate check               ask GitHub for the latest release for this model
+@@ -31,7 +26,7 @@ const STATE_DIR = '/tmp/fwupdate';
+ const CHECK_FILE = STATE_DIR + '/check.json';
+ const DOWNLOAD_FILE = STATE_DIR + '/download.json';
+ const IMAGE = STATE_DIR + '/firmware.bin';
+-const DEFAULT_REPO = 'cnjn/immortalwrt';
++const DEFAULT_REPO = 'trouvai11e/zwrt-sing-box-g7615av5-build';
+ const MAX_RELEASES = 100;
+ const CHECK_INTERVAL = 86400;
+ const RETRY_INTERVAL = 3600;
+@@ -42,87 +37,25 @@ function config() {
+ 
+ 	return {
+ 		auto_check: s.auto_check != '0',
+-		repo: s.repo || DEFAULT_REPO,
+-		api_url: s.api_url,
+-		mirror: s.mirror,
+ 		proxy: s.proxy,
+-		device_match: s.device_match ? trim(s.device_match) : '',
+ 		ignore: s.ignore
+ 	};
+ }
+ 
+-// Normalize board_name ("skyworth,sk-d840n"), model ("Skyworth SK-D840N") and
+-// image names ("zwrt-zte-zx279133-skyworth_sk-d840n-r...bin") to the same form.
+-function normalize_model(s) {
+-	let v = replace(lc(s || ''), /[^a-z0-9]+/g, '_');
+-
+-	return replace(replace(v, /^_+/, ''), /_+$/, '');
+-}
+-
+ function read_first_line(path) {
+ 	let lines = split(fs.readfile(path) || '', '\n');
+ 
+ 	return length(lines) ? trim(lines[0]) : '';
+ }
+ 
+-// The manual keyword is a plain substring; automatic candidates must sit on
+-// a left token boundary and be followed by an image/revision token (or end)
+-// so a base board like "sr1010" does not match a variant like "sr1010-max".
+-function model_matches(name, keys, strict) {
+-	let norm = normalize_model(name);
+-
+-	for (let k in keys) {
+-		if (!k)
+-			continue;
+-
+-		if (strict) {
+-			if (match(norm, regexp('(^|_)' + k + '(_(squashfs|sysupgrade|factory|ubifs|initramfs|ext4|jffs2|combined|owrt|zwrt|firmware|kernel|rootfs|r[0-9]+)(_|$)|$)')))
+-				return true;
+-		}
+-		else if (index(norm, k) >= 0)
+-			return true;
+-	}
+-
+-	return false;
+-}
+-
+-function device_model(cfg) {
+-	if (cfg.device_match) {
+-		let key = normalize_model(cfg.device_match);
+-
+-		return { display: cfg.device_match, source: 'manual', keys: key ? [ key ] : [] };
+-	}
+-
++function device_model() {
+ 	let board = read_first_line('/tmp/sysinfo/board_name');
+-	let model = read_first_line('/tmp/sysinfo/model');
+-	let keys = [];
+-
+-	for (let cand in [ board, model ]) {
+-		let key = normalize_model(cand);
+-		let seen = false;
+-
+-		for (let existing in keys)
+-			if (existing == key)
+-				seen = true;
+-
+-		if (key && !seen)
+-			push(keys, key);
+-	}
+-
+-	return {
+-		display: model || board || '',
+-		source: 'auto',
+-		keys: keys
+-	};
++	return { display: board, source: 'auto', supported: board === 'zte,g7615av5' };
+ }
+ 
+ function parse_revision(rev) {
+-	let m = match(rev, /^r([0-9]+)(\+([0-9]+))?-([0-9a-f]+)$/);
+-
+-	if (!m)
+-		return null;
+-
+-	return { revision: rev, count: +m[1] + +(m[3] ?? 0), hash: m[4] };
++	let m = match(rev || '', /^g7615av5-full-(0|[1-9][0-9]{0,14})$/);
++	return m ? { revision: rev, count: +m[1] } : null;
+ }
+ 
+ function read_json(path) {
+@@ -160,17 +93,18 @@ function running_firmware() {
+ 			fw[m[1]] = m[2];
+ 	}
+ 
++	let rev = read_first_line('/usr/share/g7615av5/build-tag');
+ 	return {
+ 		description: fw.DISTRIB_DESCRIPTION,
+-		revision: fw.DISTRIB_REVISION,
+-		parsed: parse_revision(fw.DISTRIB_REVISION)
++		revision: rev,
++		parsed: parse_revision(rev)
+ 	};
+ }
+ 
+ // curl with the configured proxy; the last line it complains with is the error.
+ function curl(cfg, args) {
+ 	let errfile = STATE_DIR + '/curl.err';
+-	let argv = [ 'curl', '-fsS', '-L', '--stderr', errfile, '-A', 'fwupdate' ];
++	let argv = [ 'curl', '-fsS', '-L', '--proto', '=https', '--proto-redir', '=https', '--stderr', errfile, '-A', 'fwupdate' ];
+ 
+ 	if (cfg.proxy)
+ 		push(argv, '-x', cfg.proxy);
+@@ -192,32 +126,34 @@ function curl(cfg, args) {
+ 	return err;
+ }
+ 
+-function release_image(rel, dev) {
+-	for (let a in rel.assets || []) {
+-		let name = a.name || '';
+-		let m = match(name, /-(r[0-9]+(\+[0-9]+)?-[0-9a-f]+)\.bin$/);
++function release_image(rel) {
++	if (rel.draft !== false || rel.prerelease !== false || !rel.published_at ||
++	    type(rel.tag_name) != 'string' || type(rel.assets) != 'array')
++		return null;
+ 
+-		if (!m || !model_matches(name, dev.keys, dev.source != 'manual'))
+-			continue;
++	let parsed = parse_revision(rel.tag_name);
++	if (!parsed || !parsed.count)
++		return null;
+ 
+-		let sha256 = match(a.digest || '', /^sha256:([0-9a-f]{64})$/);
++	let assets = filter(rel.assets, a => a.name === 'sysupgrade.bin');
++	if (length(assets) != 1)
++		return null;
+ 
+-		return {
+-			name: name,
+-			url: a.browser_download_url,
+-			size: a.size,
+-			sha256: sha256 ? sha256[1] : null,
+-			parsed: parse_revision(m[1])
+-		};
+-	}
++	let a = assets[0];
++	let url = sprintf('https://github.com/%s/releases/download/%s/sysupgrade.bin',
++		DEFAULT_REPO, rel.tag_name);
++	let digest = match(a.digest || '', /^sha256:([0-9a-f]{64})$/);
++	if (!digest || a.browser_download_url !== url || a.state !== 'uploaded' ||
++	    type(a.size) != 'int' || a.size <= 0)
++		return null;
+ 
+-	return null;
++	return { name: a.name, url: url, size: a.size, sha256: digest[1], parsed: parsed };
+ }
+ 
+ function fetch_releases(cfg) {
+ 	let out = STATE_DIR + '/releases.json';
+-	let url = cfg.api_url || sprintf('https://api.github.com/repos/%s/releases?per_page=%d',
+-		cfg.repo, MAX_RELEASES);
++	let url = sprintf('https://api.github.com/repos/%s/releases?per_page=%d',
++		DEFAULT_REPO, MAX_RELEASES);
+ 	let err = curl(cfg, [ '--connect-timeout', '10', '--max-time', '20',
+ 		'-H', 'Accept: application/vnd.github+json', '-o', out, url ]);
+ 	let body = err ? null : read_json(out);
+@@ -230,30 +166,24 @@ function fetch_releases(cfg) {
+ 	if (type(body) == 'array')
+ 		return { error: null, releases: body };
+ 
+-	if (type(body) == 'object')
+-		return { error: null, releases: [ body ] };
+ 
+ 	return { error: 'GitHub sent something that is not a release', releases: [] };
+ }
+ 
+ function check() {
+ 	let cfg = config();
+-	let dev = device_model(cfg);
+-	let prev = read_json(CHECK_FILE) || {};
+-	let keep_prev = !prev.error && prev.model == dev.display && prev.model_source == dev.source;
++	let dev = device_model();
+ 	let result = {
+ 		time: time(),
+ 		error: null,
+ 		notice: null,
+-		release: keep_prev ? prev.release : null,
++		release: null,
+ 		model: dev.display,
+ 		model_source: dev.source
+ 	};
+ 
+-	if (!length(dev.keys)) {
+-		result.error = cfg.device_match
+-			? 'device_match has no usable characters; set a model keyword in /etc/config/fwupdate'
+-			: 'Cannot determine the device model; set device_match in /etc/config/fwupdate';
++	if (!dev.supported) {
++		result.error = '仅支持 ZTE ZXHN G7615AV5';
+ 		write_json(CHECK_FILE, result);
+ 
+ 		return result;
+@@ -268,10 +198,7 @@ function check() {
+ 		let best = null;
+ 
+ 		for (let rel in res.releases) {
+-			if (rel.draft || rel.prerelease)
+-				continue;
+-
+-			let img = release_image(rel, dev);
++			let img = release_image(rel);
+ 
+ 			if (!img || !img.parsed)
+ 				continue;
+@@ -280,7 +207,7 @@ function check() {
+ 				best = {
+ 					tag: rel.tag_name,
+ 					name: rel.name || rel.tag_name,
+-					url: rel.html_url,
++					url: 'https://github.com/' + DEFAULT_REPO + '/releases/tag/' + rel.tag_name,
+ 					published: rel.published_at,
+ 					notes: rel.body,
+ 					image: img
+@@ -290,8 +217,7 @@ function check() {
+ 		if (best)
+ 			result.release = best;
+ 		else
+-			result.notice = sprintf('No firmware for model "%s" found in the latest %d releases',
+-				dev.display, length(res.releases));
++			result.notice = '最近 100 条发布中没有适用于本机的正式固件。';
+ 	}
+ 
+ 	write_json(CHECK_FILE, result);
+@@ -325,7 +251,7 @@ function download_state() {
+ // What the overview and the update page show.
+ function status() {
+ 	let cfg = config();
+-	let dev = device_model(cfg);
++	let dev = device_model();
+ 	let fw = running_firmware();
+ 	let chk = read_json(CHECK_FILE);
+ 	let update = 'unknown';
+@@ -344,13 +270,12 @@ function status() {
+ 		else if (img.parsed.count < fw.parsed.count)
+ 			update = 'newer';
+ 		else
+-			update = (img.parsed.hash == fw.parsed.hash) ? 'current' : 'different';
++			update = 'current';
+ 	}
+ 
+ 	return {
+ 		firmware: fw,
+ 		auto_check: cfg.auto_check,
+-		device_match: cfg.device_match,
+ 		model: dev.display,
+ 		model_source: dev.source,
+ 		ignore: cfg.ignore,
+@@ -383,22 +308,39 @@ function sha256(path) {
+ 	return match(out, /^[0-9a-f]{64}/)?.[0];
+ }
+ 
++// Refresh the release before trusting a cached selection. Never silently
++// substitute a new asset for the one the user confirmed in LuCI.
++function confirmed_image() {
++	let before = read_json(CHECK_FILE)?.release?.image;
++	let fw = running_firmware().parsed;
++	if (!before || !fw)
++		return null;
++
++	let img = check().release?.image;
++	if (!img || img.parsed.count <= fw.count ||
++	    before.parsed?.revision !== img.parsed.revision ||
++	    before.sha256 !== img.sha256 || before.size !== img.size)
++		return null;
++
++	return img;
++}
++
+ function download() {
+ 	let cfg = config();
+-	let dev = device_model(cfg);
+-	let img = read_json(CHECK_FILE)?.release?.image;
+ 	let cur = download_state();
+ 
+ 	if (cur.state == 'downloading' || cur.state == 'verifying')
+ 		return 'A download is already running';
+ 
+-	if (!img?.url || !img?.sha256)
+-		return 'The latest release has no image with a revision and a SHA-256 digest';
+-
+-	if (!model_matches(img.name, dev.keys, dev.source != 'manual'))
+-		return 'The release image does not match this device model';
++	let img = confirmed_image();
++	if (!img) {
++		let err = '正式固件不可用或已变更，请重新检查并确认。';
++		write_json(DOWNLOAD_FILE, { state: 'failed', error: err });
++		return err;
++	}
+ 
+-	if (cur.state == 'ready' && cur.sha256 == img.sha256)
++	if (cur.state == 'ready' && cur.revision === img.parsed.revision &&
++	    cur.sha256 === img.sha256 && sha256(IMAGE) === img.sha256)
+ 		return null;
+ 
+ 	fs.unlink(IMAGE);
+@@ -431,13 +373,13 @@ function download() {
+ 
+ 	let err = curl(cfg, [ '--connect-timeout', '15', '--retry', '2',
+ 		'--speed-limit', '1024', '--speed-time', '60',
+-		'-o', IMAGE + '.part', (cfg.mirror || '') + img.url ]);
++		'-o', IMAGE + '.part', img.url ]);
+ 
+ 	if (!err) {
+ 		st.state = 'verifying';
+ 		write_json(DOWNLOAD_FILE, st);
+ 
+-		if (sha256(IMAGE + '.part') != img.sha256)
++		if (fs.stat(IMAGE + '.part')?.size !== img.size || sha256(IMAGE + '.part') != img.sha256)
+ 			err = 'The SHA-256 of the downloaded image does not match the release';
+ 	}
+ 
+@@ -472,14 +414,15 @@ function cancel() {
+ 
+ // The image must still be the one the release names, and sysupgrade must accept it.
+ function verify() {
+-	let dev = device_model(config());
+ 	let st = download_state();
+ 
+ 	if (st.state != 'ready')
+ 		return 'No downloaded image';
+ 
+-	if (st.name && !model_matches(st.name, dev.keys, dev.source != 'manual'))
+-		return 'The downloaded image does not match this device model';
++	let img = confirmed_image();
++	if (!img || st.name !== img.name || st.revision !== img.parsed.revision ||
++	    st.sha256 !== img.sha256 || fs.stat(IMAGE)?.size !== img.size)
++		return '当前正式固件与下载记录不一致，请重新检查。';
+ 
+ 	if (sha256(IMAGE) != st.sha256)
+ 		return 'The downloaded image has changed since it was verified';
+diff --git a/package/utils/luci-app-fwupdate/htdocs/luci-static/resources/view/system/fwupdate.js b/package/utils/luci-app-fwupdate/htdocs/luci-static/resources/view/system/fwupdate.js
+index 32594c3..1d541df 100644
+--- a/package/utils/luci-app-fwupdate/htdocs/luci-static/resources/view/system/fwupdate.js
++++ b/package/utils/luci-app-fwupdate/htdocs/luci-static/resources/view/system/fwupdate.js
+@@ -268,7 +268,7 @@ return view.extend({
+ 		var m, s, o;
+ 
+ 		m = new form.Map('fwupdate', _('Firmware Update'),
+-			_('The router looks for a newer firmware among the releases on GitHub and announces it on the overview page. Nothing is installed without your confirmation.'));
++			'仅检查 trouvai11e/zwrt-sing-box-g7615av5-build 正式发布的完整固件。下载和升级前需要确认。');
+ 
+ 		s = m.section(form.NamedSection, 'main', 'fwupdate', _('Settings'));
+ 
+@@ -277,17 +277,6 @@ return view.extend({
+ 		o.default = '1';
+ 		o.rmempty = false;
+ 
+-		o = s.option(form.Value, 'device_match', _('Device model keyword'),
+-			_('Only firmware images whose name contains this keyword are considered. Leave empty to auto-detect from /tmp/sysinfo/board_name and /tmp/sysinfo/model.'));
+-		o.placeholder = data[0].model || '–';
+-
+-		o = s.option(form.Value, 'repo', _('GitHub repository'));
+-		o.placeholder = 'cnjn/immortalwrt';
+-
+-		o = s.option(form.Value, 'mirror', _('Download mirror'),
+-			_('Put in front of the image URL, for a GitHub mirror that is reachable from here. The image is still checked against the SHA-256 that GitHub publishes.'));
+-		o.placeholder = 'https://ghfast.top/';
+-
+ 		o = s.option(form.Value, 'proxy', _('Proxy'),
+ 			_('HTTP proxy for the check and the download.'));
+ 		o.placeholder = 'http://192.168.5.2:7890';
