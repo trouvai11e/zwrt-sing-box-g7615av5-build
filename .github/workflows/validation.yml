@@ -2,6 +2,11 @@ name: Validate pull request
 on:
   pull_request:
     branches: [main]
+  workflow_call:
+    inputs:
+      source:
+        type: string
+        required: true
 permissions:
   contents: read
 jobs:
@@ -12,7 +17,12 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          ref: ${{ inputs.source || github.sha }}
           persist-credentials: false
+      - name: Check the exact validation commit
+        env:
+          SOURCE: ${{ inputs.source || github.sha }}
+        run: test "$(git rev-parse HEAD)" = "$SOURCE"
       - name: Prepare test tools
         run: bash ci/host.sh core
       - name: Check build tooling and approved cases

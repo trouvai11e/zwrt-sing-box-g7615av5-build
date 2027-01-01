@@ -42,21 +42,28 @@ function check(version, sha, query = run) {
     if (commit(sha) !== tagCommit(version, query)) throw new Error('sing-box tag and locked commit differ');
 }
 
-function discover(query = run) {
+function singBox(query = run) {
     const release = JSON.parse(query('gh', ['api', 'repos/SagerNet/sing-box/releases/latest']));
     if (release.draft !== false || release.prerelease !== false ||
         typeof release.tag_name !== 'string' || !release.tag_name.startsWith('v'))
         throw new Error('expected a published stable sing-box release');
     const version = release.tag_name.slice(1);
-    const sha = tagCommit(version, query);
+    return { version, commit: tagCommit(version, query) };
+}
+
+function zwrt(query = run) {
     // Read the default branch and its commit from the same Git advertisement.
     const head = query('git', ['ls-remote', '--symref', '--exit-code', 'https://github.com/fxfall/ZWRT.git', 'HEAD']);
     const match = /^ref: refs\/heads\/(\S+)\tHEAD\r?\n([0-9a-f]{40})\tHEAD\r?\n?$/.exec(head);
     if (!match) throw new Error('cannot resolve ZWRT default branch and HEAD');
-    return { sing_box: { version, commit: sha }, zwrt: { branch: match[1], commit: match[2] } };
+    return { branch: match[1], commit: match[2] };
 }
 
-module.exports = { stable, check, discover };
+function discover(query = run) {
+    return { sing_box: singBox(query), zwrt: zwrt(query) };
+}
+
+module.exports = { stable, check, discover, singBox, zwrt };
 if (require.main === module) {
     const [command, ...args] = process.argv.slice(2);
     try {
