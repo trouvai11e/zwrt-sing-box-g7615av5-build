@@ -5,7 +5,7 @@ commit = "e154af25aba0511eb2d8efd89178c5e2ed619007"
 
 [zwrt]
 repo = "https://github.com/fxfall/ZWRT.git"
-commit = "c30d78536dc16669bb247e85bb5248e023d63c21"
+commit = "f22099acd62d6c5f49d6ad6ffd9b17e37de28762"
 
 [dashboard]
 repo = "https://github.com/SagerNet/sing-box-dashboard.git"
