@@ -5,7 +5,7 @@ cargo check --locked --all-targets
 cargo clippy --locked --all-targets -- -D warnings
 cargo test --locked
 bash ci/spec.sh
-node --test tests/upstream.cjs tests/runner.cjs
+node --test tests/upstream.cjs tests/runner.cjs tests/updates.cjs
 bash tests/defaults.sh
 bash tests/draft.sh
 bash tests/ci-build.sh

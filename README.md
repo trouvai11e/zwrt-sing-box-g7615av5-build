@@ -10,6 +10,8 @@
 
 用 `node ci/upstream.cjs discover` 查询最新正式版和 ZWRT 默认分支的提交。命令仅读取上游并输出 JSON。依赖、锁定规则和验证步骤见[版本检查](docs/build.md#版本检查)。
 
+[Check upstream versions](.github/workflows/updates.yml) 每日分别查询两个上游，也可以从 `main` 手动预览。按[自动升级 PR](docs/build.md#自动升级-pr)启用后，发现更新会分开创建只修改版本清单的 PR，并对新提交执行只读基础验证。不会自动编译产品、合并或发布。
+
 | 处理环节 | G7615AV5 上的行为 |
 | --- | --- |
 | 硬件加解密 | 启动时探测 `/dev/zx279133-sec`。受支持的 AES 运算可交给 BTTL SEC 引擎。小数据块按阈值走软件路径，设备不可用时回退到软件实现。 |

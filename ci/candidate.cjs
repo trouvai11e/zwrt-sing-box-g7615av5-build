@@ -132,7 +132,7 @@ function draft(env, api = github) {
         `[验收用草稿](${release.html_url}) · Artifact ${artifact} · 等待实机验收\n`);
 }
 
-module.exports = { resolve, draft, snapshot, repo, sha, number, digest, git, github };
+module.exports = { resolve, draft, snapshot, repo, sha, number, digest, git, github, upgrade };
 if (require.main === module) {
     const env = process.env;
     if (process.argv[2] === 'resolve') {
