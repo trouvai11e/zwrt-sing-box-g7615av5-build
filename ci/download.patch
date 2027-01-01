@@ -1,0 +1,18 @@
+diff --git a/include/toplevel.mk b/include/toplevel.mk
+--- a/include/toplevel.mk
++++ b/include/toplevel.mk
+@@ -211,3 +211,3 @@
+ download: .config FORCE $(if $(wildcard $(STAGING_DIR_HOST)/bin/flock),,tools/flock/compile) $(if $(wildcard $(STAGING_DIR_HOST)/bin/zstd),,tools/zstd/compile)
+-	@+$(foreach dir,$(DOWNLOAD_DIRS),$(SUBMAKE) $(dir);)
++	@+$(foreach dir,$(DOWNLOAD_DIRS),$(SUBMAKE) $(dir) || exit 1;)
+ 
+diff --git a/include/download.mk b/include/download.mk
+--- a/include/download.mk
++++ b/include/download.mk
+@@ -346,5 +346,6 @@
+ define Download
+   $(eval $(Download/Defaults))
+   $(eval $(Download/$(1)))
++  $(if $(filter $(TOPDIR)/dl,$(DL_DIR)),$(file >>$(TOPDIR)/.zwrt-sources,$(FILE) $(if $(filter-out x,$(HASH)),$(HASH),$(MIRROR_HASH))))
+   $(foreach FIELD,URL FILE $(Validate/$(call dl_method,$(URL),$(PROTO))),
+     ifeq ($($(FIELD)),)

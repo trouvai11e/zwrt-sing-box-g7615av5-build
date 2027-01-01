@@ -2,9 +2,11 @@
 #![deny(unused_must_use)]
 
 mod build;
+mod download;
 mod firmware;
 mod image;
 mod sing_box;
+mod sources;
 mod verify;
 use anyhow::{Context, Result, bail, ensure};
 use serde::{Deserialize, Serialize};

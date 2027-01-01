@@ -1,12 +1,15 @@
 use super::*;
 use crate::{
-    build::{execute, get, output},
-    image,
+    build::{execute, get, output, phase},
+    download, image,
     sing_box::VerifiedCore,
+    sources,
 };
 use std::{
+    io::{self, BufRead, BufReader},
     os::unix::fs::{PermissionsExt, symlink},
     path::Path,
+    process::Stdio,
 };
 
 pub(crate) struct Images {
@@ -117,12 +120,7 @@ fn config(tree: &Path, normal: bool) -> Result<()> {
     );
     Ok(())
 }
-pub(crate) fn prepare(tmp: &Path, core: &VerifiedCore, v: &Versions) -> Result<Images> {
-    let ui = tmp.join("dashboard");
-    get(&v.dashboard, &ui, None)?;
-    let tree = tmp.join("zwrt");
-    get(&v.zwrt, &tree, None)?;
-    let revision = build::zwrt_revision(&v.zwrt, &tree)?;
+fn feeds(tree: &Path) -> Result<()> {
     let dl = env::current_dir()?.join("tmp/dl");
     fs::create_dir_all(&dl)?;
     symlink(&dl, tree.join("dl"))?;
@@ -140,7 +138,7 @@ pub(crate) fn prepare(tmp: &Path, core: &VerifiedCore, v: &Versions) -> Result<I
     );
     execute(
         Command::new("./scripts/feeds")
-            .current_dir(&tree)
+            .current_dir(tree)
             .args(["update", "-a"]),
         "feeds update",
     )?;
@@ -156,27 +154,13 @@ pub(crate) fn prepare(tmp: &Path, core: &VerifiedCore, v: &Versions) -> Result<I
     }
     execute(
         Command::new("./scripts/feeds")
-            .current_dir(&tree)
+            .current_dir(tree)
             .args(["install", "-a"]),
         "feeds install",
-    )?;
-    let bin = tree.join("bin/targets/zte/zx279133");
-    let make = |target: &str| {
-        execute(
-            Command::new("make")
-                .current_dir(&tree)
-                .env("CCACHE_MAXSIZE", "2G")
-                .args(["-j4", target]),
-            target,
-        )
-    };
-    config(&tree, false)?;
-    make("download")?;
-    make("world")?;
-    let rescue = tmp.join("zte_g7615av5-initramfs.itb");
-    fs::copy(unique(&bin, "-initramfs.itb")?, &rescue)?;
-    image::rescue(&rescue, tmp)?;
-    // Keep a separate upstream recovery image before applying the normal rootfs.
+    )
+}
+
+fn customize(tree: &Path, ui: &Path, core: &VerifiedCore) -> Result<()> {
     for name in [
         "0001-prism.patch",
         "0002-fwupdate.patch",
@@ -185,7 +169,7 @@ pub(crate) fn prepare(tmp: &Path, core: &VerifiedCore, v: &Versions) -> Result<I
         let patch = env::current_dir()?.join("patches/zwrt").join(name);
         execute(
             Command::new("git")
-                .current_dir(&tree)
+                .current_dir(tree)
                 .args(["apply", "--index"])
                 .arg(patch),
             name,
@@ -203,7 +187,7 @@ pub(crate) fn prepare(tmp: &Path, core: &VerifiedCore, v: &Versions) -> Result<I
         Command::new("sh")
             .arg("tests/dashboard.sh")
             .arg(core.bin())
-            .arg(&ui),
+            .arg(ui),
         "native Dashboard and API",
     )?;
     let files = tree.join("files");
@@ -211,7 +195,7 @@ pub(crate) fn prepare(tmp: &Path, core: &VerifiedCore, v: &Versions) -> Result<I
     let version = files.join("usr/share/g7615av5");
     fs::create_dir_all(&version)?;
     fs::write(version.join("build-tag"), format!("{}\n", build_tag()?))?;
-    overlay(&ui, &files.join("usr/share/sing-box-dashboard"))?;
+    overlay(ui, &files.join("usr/share/sing-box-dashboard"))?;
     let actual = files.join("usr/libexec/sing-box-zxsec/sing-box");
     fs::create_dir_all(actual.parent().context("core path")?)?;
     fs::copy(core.bin(), &actual)?;
@@ -221,37 +205,137 @@ pub(crate) fn prepare(tmp: &Path, core: &VerifiedCore, v: &Versions) -> Result<I
         "/usr/libexec/sing-box-zxsec/sing-box",
         files.join("usr/bin/sing-box"),
     )?;
-    config(&tree, true)?;
-    make("download")?;
-    make("world")?;
-    let upgrade = unique(&bin, "-squashfs-sysupgrade.bin")?;
-    let release = image::upgrade(&upgrade, tmp, &tree, core, &ui, &revision)?;
-    let manifest = fs::read_to_string(unique(&bin, ".manifest")?)?;
-    for line in fs::read_to_string("configs/g7615av5.config")?.lines() {
-        if let Some(name) = line
-            .strip_prefix("CONFIG_PACKAGE_")
-            .and_then(|l| l.strip_suffix("=y"))
-        {
-            ensure!(
-                manifest
-                    .lines()
-                    .any(|row| row.split_whitespace().next() == Some(name)),
-                "firmware manifest missing {name}"
-            );
-        }
+    Ok(())
+}
+
+fn jobs() -> usize {
+    let cpus = std::thread::available_parallelism().map_or(1, usize::from);
+    let available_kib = fs::read_to_string("/proc/meminfo").ok().and_then(|mem| {
+        mem.lines().find_map(|line| {
+            line.strip_prefix("MemAvailable:")?
+                .split_whitespace()
+                .next()?
+                .parse::<usize>()
+                .ok()
+        })
+    });
+    // Keep at least 1 GiB of available memory per concurrent job on small hosts.
+    available_kib.map_or(cpus, |kib| cpus.min((kib / 1_048_576).max(1)))
+}
+
+fn compile(tree: &Path, jobs: usize) -> Result<()> {
+    // Keep both streams in order, including the first error from a parallel build.
+    let (reader, writer) = io::pipe()?;
+    let mut child = Command::new("make")
+        .current_dir(tree)
+        .env("CCACHE_MAXSIZE", "4GiB")
+        .arg(format!("-j{jobs}"))
+        .arg("world")
+        .stdin(Stdio::null())
+        .stdout(writer.try_clone()?)
+        .stderr(writer)
+        .spawn()
+        .context("start make world")?;
+    for line in BufReader::new(reader).split(b'\n') {
+        let bytes = line?;
+        let line = String::from_utf8_lossy(&bytes);
+        eprintln!("{}", compile_log(&line));
     }
-    let config = bin.join("config.buildinfo");
-    ensure!(
-        fs::read_to_string(&config)?.contains("CONFIG_TARGET_zte_zx279133_DEVICE_zte_g7615av5=y"),
-        "wrong config.buildinfo"
-    );
-    Ok(Images {
-        upgrade,
-        rescue,
-        config,
-        revision,
-        release,
-    })
+    let status = child.wait()?;
+    ensure!(status.success(), "make -j{jobs} world: {status}");
+    Ok(())
+}
+
+fn compile_log(line: &str) -> &str {
+    let lower = line.to_ascii_lowercase();
+    if lower.trim_start().starts_with("::")
+        || [
+            "://",
+            "authorization:",
+            "token=",
+            "secret=",
+            "password=",
+            "api_key=",
+            "github_pat_",
+            "ghp_",
+        ]
+        .iter()
+        .any(|s| lower.contains(s))
+    {
+        "[redacted build output]"
+    } else {
+        line
+    }
+}
+
+fn round(tree: &Path, normal: bool, jobs: usize) -> Result<sources::Archives> {
+    let name = if normal { "sysupgrade" } else { "rescue" };
+    phase(&format!("Configure {name}"), || config(tree, normal))?;
+    let records = phase(&format!("Download {name} sources"), || {
+        sources::collect(tree, || download::run(tree, jobs))
+    })?;
+    if let Err(err) = phase(&format!("Compile {name}"), || compile(tree, jobs)) {
+        sources::stage(tree, &records, "compile-failed").unwrap_or_else(|e| {
+            eprintln!("Source cache skipped: {e}");
+        });
+        return Err(err);
+    }
+    Ok(records)
+}
+
+pub(crate) fn prepare(tmp: &Path, core: &VerifiedCore, v: &Versions) -> Result<Images> {
+    let ui = tmp.join("dashboard");
+    let tree = tmp.join("zwrt");
+    let revision = phase("Fetch locked sources", || {
+        get(&v.dashboard, &ui, None)?;
+        get(&v.zwrt, &tree, None)?;
+        build::zwrt_revision(&v.zwrt, &tree)
+    })?;
+    phase("Update and verify feeds", || feeds(&tree))?;
+    let bin = tree.join("bin/targets/zte/zx279133");
+    let jobs = jobs();
+    eprintln!("ZWRT make jobs: {jobs}");
+    round(&tree, false, jobs)?;
+    let rescue = tmp.join("zte_g7615av5-initramfs.itb");
+    phase("Verify rescue image", || {
+        fs::copy(unique(&bin, "-initramfs.itb")?, &rescue)?;
+        image::rescue(&rescue, tmp)
+    })?;
+    phase("Apply patches and overlay", || customize(&tree, &ui, core))?;
+    let records = round(&tree, true, jobs)?;
+    let images = phase("Verify sysupgrade image", || {
+        let upgrade = unique(&bin, "-squashfs-sysupgrade.bin")?;
+        let release = image::upgrade(&upgrade, tmp, &tree, core, &ui, &revision)?;
+        let manifest = fs::read_to_string(unique(&bin, ".manifest")?)?;
+        for line in fs::read_to_string("configs/g7615av5.config")?.lines() {
+            if let Some(name) = line
+                .strip_prefix("CONFIG_PACKAGE_")
+                .and_then(|l| l.strip_suffix("=y"))
+            {
+                ensure!(
+                    manifest
+                        .lines()
+                        .any(|row| row.split_whitespace().next() == Some(name)),
+                    "firmware manifest missing {name}"
+                );
+            }
+        }
+        let config = bin.join("config.buildinfo");
+        ensure!(
+            fs::read_to_string(&config)?
+                .contains("CONFIG_TARGET_zte_zx279133_DEVICE_zte_g7615av5=y"),
+            "wrong config.buildinfo"
+        );
+        Ok(Images {
+            upgrade,
+            rescue,
+            config,
+            revision,
+            release,
+        })
+    })?;
+    sources::stage(&tree, &records, "success").context("verify source cache snapshot")?;
+    Ok(images)
 }
 
 // GitHub uses the same run ID across retries. Zero denotes a WSL-only build.
@@ -273,7 +357,36 @@ pub(crate) fn build_tag() -> Result<String> {
 
 #[cfg(test)]
 mod tests {
-    use super::matches_board;
+    use super::*;
+
+    #[test]
+    fn diagnostics_keep_errors_and_hide_credentials() {
+        let error = "make: *** [package/kernel/compile] Error 2";
+        assert_eq!(compile_log(error), error);
+        for line in [
+            "git fetch https://user:secret@host",
+            "TOKEN=secret",
+            "Authorization: Bearer secret",
+            "::warning::secret",
+        ] {
+            assert!(!compile_log(line).contains("secret"));
+        }
+    }
+
+    #[test]
+    fn first_world_failure_is_final() -> Result<()> {
+        for jobs in [1, 3] {
+            let dir = tempfile::tempdir()?;
+            fs::write(
+                dir.path().join("Makefile"),
+                "world:\n\t@echo world >> calls\n\t@exit 17\n",
+            )?;
+            let err = compile(dir.path(), jobs).unwrap_err();
+            assert!(err.to_string().contains(&format!("make -j{jobs} world")));
+            assert_eq!(fs::read_to_string(dir.path().join("calls"))?, "world\n");
+        }
+        Ok(())
+    }
 
     #[test]
     fn board_must_immediately_precede_the_artifact_suffix() {

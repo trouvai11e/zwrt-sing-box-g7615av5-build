@@ -10,6 +10,7 @@ case "$1" in
 esac
 sudo apt-get update -qq
 sudo apt-get install -y --no-install-recommends "${packages[@]}"
+printf 'Available CPUs: %s\n' "$(nproc)"
 df -h .
 free -h
 rustup show active-toolchain

@@ -1,0 +1,216 @@
+use anyhow::{Result, bail};
+use std::{
+    io::{BufRead, BufReader, Write},
+    path::Path,
+    process::{Command, Stdio},
+    time::Duration,
+};
+
+// Bash owns the isolated make job and its deadline. Do not rely on killing
+// make alone: a child can keep writing dl/ after make has exited.
+const SUPERVISE: &str = include_str!("../ci/supervise-download.sh");
+
+pub(crate) fn run(tree: &Path, jobs: usize) -> Result<()> {
+    let mut retries = 0;
+    let result = attempts(tree, jobs, Duration::from_secs(900), &mut retries);
+    if let Some(path) = std::env::var_os("GITHUB_STEP_SUMMARY")
+        && let Err(err) = std::fs::OpenOptions::new()
+            .append(true)
+            .open(path)
+            .and_then(|mut f| {
+                writeln!(
+                    f,
+                    "| Download retries | {retries} | {} |",
+                    if result.is_ok() { "OK" } else { "FAILED" }
+                )
+            })
+    {
+        eprintln!("Cannot write download summary: {err}");
+    }
+    result
+}
+
+fn attempts(tree: &Path, jobs: usize, limit: Duration, retries: &mut usize) -> Result<()> {
+    for attempt in 1..=2 {
+        *retries = attempt - 1;
+        let parallel = if attempt == 1 { jobs } else { 1 };
+        eprintln!("make download: attempt {attempt}/2, jobs={parallel}, limit={limit:?}");
+        let mut command = Command::new("bash");
+        command
+            .current_dir(tree)
+            .args(["-c", SUPERVISE, "download"])
+            .arg((limit.as_millis() / 10).to_string())
+            .arg(format!("-j{parallel}"))
+            .env("CCACHE_MAXSIZE", "4GiB")
+            .env("GIT_TERMINAL_PROMPT", "0")
+            .env("LC_ALL", "C")
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped());
+        if attempt == 2 {
+            command.arg("V=s");
+        }
+        let mut child = command.spawn()?;
+        let mut transient = false;
+        let mut permanent = false;
+        let reader = BufReader::new(child.stdout.take().unwrap());
+        for raw in reader.split(b'\n') {
+            let raw = raw?;
+            let line = String::from_utf8_lossy(&raw);
+            let lower = line.to_ascii_lowercase();
+            if [
+                "hash mismatch",
+                "checksum mismatch",
+                "hash check failed",
+                "configuration error",
+                "permission denied",
+                "no space left",
+                "authentication failed",
+                "does not match",
+                "no rule to make target",
+                "repository not found",
+                "could not read username",
+                "certificate verification failed",
+            ]
+            .iter()
+            .any(|s| lower.contains(s))
+            {
+                permanent = true;
+                eprintln!("download: integrity, configuration or local resource failure");
+            }
+            if [
+                "curl: (28)",
+                "curl: (6)",
+                "curl: (7)",
+                "temporary failure in name resolution",
+                "connection timed out",
+                "connection reset by peer",
+            ]
+            .iter()
+            .any(|s| lower.contains(s))
+            {
+                transient = true;
+                eprintln!("download: transient network error");
+            }
+            // Never relay arbitrary verbose commands, URLs or environment variables.
+            let failure = line
+                .trim()
+                .strip_prefix("ERROR: ")
+                .and_then(|s| s.split_whitespace().next());
+            if let Some(task) = failure
+                .or_else(|| line.strip_prefix("active task: "))
+                .or_else(|| {
+                    line.split_once(" -C ")
+                        .and_then(|(_, rest)| rest.strip_suffix(" download"))
+                })
+                && ["tools/", "toolchain/", "package/", "target/", "feeds/"]
+                    .iter()
+                    .any(|path| task.starts_with(path))
+                && task
+                    .bytes()
+                    .all(|c| c.is_ascii_alphanumeric() || b"_+./-".contains(&c))
+            {
+                if failure.is_some() {
+                    eprintln!("download failed: {task}");
+                } else {
+                    eprintln!("download: {task}");
+                }
+            }
+            if let Some(name) = line.strip_prefix("active: ")
+                && matches!(
+                    name,
+                    "make" | "git" | "curl" | "wget" | "perl" | "bash" | "sh" | "git-remote-http"
+                )
+            {
+                eprintln!("download timeout: active {name}");
+            }
+        }
+        let status = child.wait()?;
+        if status.success() {
+            return Ok(());
+        }
+        let timed_out = status.code() == Some(124);
+        let retry = timed_out || (status.code() == Some(1) && transient);
+        let reason = match status.code() {
+            Some(124) => "timeout",
+            Some(125) => "cannot confirm process group cleanup",
+            Some(130) => "cancelled or terminated",
+            _ => "make failed",
+        };
+        if attempt == 2 || permanent || !retry {
+            bail!("download attempt {attempt}: {reason} ({status})");
+        }
+        eprintln!("download: {reason}, retrying with -j1 V=s");
+    }
+    unreachable!()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::fs;
+
+    fn exercise(recipe: &str, limit: Duration) -> Result<(bool, String)> {
+        let dir = tempfile::tempdir()?;
+        fs::write(
+            dir.path().join("Makefile"),
+            format!("download:\n\t@echo attempt-$(V) >> attempts; {recipe}\n"),
+        )?;
+        let mut retries = 0;
+        let outcome = attempts(dir.path(), 4, limit, &mut retries);
+        assert_eq!(
+            fs::read_to_string(dir.path().join("attempts"))?
+                .lines()
+                .count(),
+            retries + 1
+        );
+        Ok((
+            outcome.is_ok(),
+            fs::read_to_string(dir.path().join("attempts"))?,
+        ))
+    }
+
+    #[test]
+    fn transient_failure_retries_once() -> Result<()> {
+        let task = "test '$(V)' = s || { echo 'curl: (28) Connection timed out' >&2; exit 1; }";
+        assert_eq!(
+            exercise(task, Duration::from_secs(3))?,
+            (true, "attempt-\nattempt-s\n".into())
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn permanent_errors_do_not_retry() -> Result<()> {
+        for task in [
+            "exit 1",
+            "echo 'curl: (28)'; echo 'Hash mismatch for file'; exit 1",
+            "echo 'curl: (7)'; echo 'Hash of file does not match'; exit 1",
+            "kill -TERM $$$$",
+        ] {
+            assert_eq!(
+                exercise(task, Duration::from_secs(3))?,
+                (false, "attempt-\n".into())
+            );
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn repeated_timeout_is_fatal() -> Result<()> {
+        assert_eq!(
+            exercise("sleep 2", Duration::from_millis(250))?,
+            (false, "attempt-\nattempt-s\n".into())
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn timeout_stops_descendant_before_retry() -> Result<()> {
+        let task = "if test '$(V)' = s; then sleep 0.3; test ! -e leaked; else (sleep 0.45; touch leaked) & wait; fi";
+        assert_eq!(
+            exercise(task, Duration::from_millis(400))?,
+            (true, "attempt-\nattempt-s\n".into())
+        );
+        Ok(())
+    }
+}

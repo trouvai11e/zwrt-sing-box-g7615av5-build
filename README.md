@@ -104,7 +104,9 @@ CONFIG_PACKAGE_luci-i18n-ttyd-zh-cn=y
 
 ## 在 Ubuntu 24.04 构建
 
-默认打开 ccache。WSL 复用 `tmp/ccache`，GitHub Actions 在相同架构和版本锁下恢复缓存。重复构建时，未变化的 C/C++ 编译单元可以直接复用。首次构建需要填充缓存，下载、链接、镜像压缩和 Go 内核编译仍需单独执行。
+默认打开 ccache，上限为 4 GiB。WSL 复用 `tmp/dl` 和 `tmp/ccache`。GitHub Actions 分开恢复已验证的源码包和编译缓存。完整构建的 Summary 显示各阶段耗时、缓存和磁盘用量。
+
+救援镜像和正式镜像各执行一轮源码下载。每次 `make download` 限时 15 分钟，超时或明确的临时网络故障最多重试一次。`make world` 首次失败就停止。排障时先看[下载、编译和缓存](docs/build.md#下载编译和缓存)。
 
 在大小写敏感的 Linux 文件系统工作，使用普通用户。需要 Git、sudo 和 rustup。先检查 [主机安装脚本](ci/host.sh)，它会通过 apt 安装构建依赖。rustup 使用仓库指定的工具链。Go 和 Zig 下载到项目临时目录，校验后使用。
 

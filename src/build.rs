@@ -3,10 +3,37 @@ use crate::{firmware, sing_box};
 use serde_json::json;
 use std::os::fd::AsFd;
 use std::{
+    io::Write,
     path::Path,
     process::Stdio,
-    time::{SystemTime, UNIX_EPOCH},
+    time::{Instant, SystemTime, UNIX_EPOCH},
 };
+
+pub(crate) fn phase<T>(name: &str, run: impl FnOnce() -> Result<T>) -> Result<T> {
+    let actions = env::var_os("GITHUB_ACTIONS").is_some();
+    if actions {
+        eprintln!("::group::{name}");
+    } else {
+        eprintln!("==> {name}");
+    }
+    let start = Instant::now();
+    let result = run();
+    let seconds = start.elapsed().as_secs_f64();
+    let status = if result.is_ok() { "OK" } else { "FAILED" };
+    if actions {
+        eprintln!("::endgroup::");
+        if let Some(path) = env::var_os("GITHUB_STEP_SUMMARY")
+            && let Err(err) = fs::OpenOptions::new()
+                .append(true)
+                .open(path)
+                .and_then(|mut f| writeln!(f, "| {name} | {seconds:.1} s | {status} |"))
+        {
+            eprintln!("Cannot write build summary: {err}");
+        }
+    }
+    eprintln!("{name}: {status} ({seconds:.1}s)");
+    result.map_err(|err| anyhow::anyhow!("{name}: {err:#}"))
+}
 
 pub(crate) fn execute(cmd: &mut Command, stage: &str) -> Result<()> {
     let status = cmd
