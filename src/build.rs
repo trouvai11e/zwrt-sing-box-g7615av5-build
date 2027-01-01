@@ -115,8 +115,8 @@ pub(crate) fn get(src: &Source, dir: &Path, patches: Option<&str>) -> Result<()>
     Ok(())
 }
 
-// getver.sh counts commits on the tracking branch. Keep the checked-out tree
-// pinned and fetch only the missing history, without old trees or file contents.
+// getver.sh needs commits and base-files COMMITCOUNT walks historical trees.
+// Omit old file contents only, or git will fetch trees during make download.
 pub(crate) fn zwrt_revision(src: &Source, dir: &Path) -> Result<String> {
     let git = || {
         let mut cmd = Command::new("git");
@@ -135,7 +135,7 @@ pub(crate) fn zwrt_revision(src: &Source, dir: &Path) -> Result<String> {
                     "fetch",
                     "--no-tags",
                     "--unshallow",
-                    "--filter=tree:0",
+                    "--filter=blob:none",
                     "origin",
                     &pinned,
                 ]),
@@ -152,6 +152,15 @@ pub(crate) fn zwrt_revision(src: &Source, dir: &Path) -> Result<String> {
         output(git().args(["rev-parse", "HEAD"]), "ZWRT HEAD")? == src.commit,
         "ZWRT history mismatch"
     );
+    let count = output(
+        git()
+            .current_dir(dir.join("package/base-files"))
+            .env("GIT_ALLOW_PROTOCOL", "")
+            .args(["rev-list", "--count", "HEAD", "."]),
+        "offline base-files commit count",
+    )?;
+    ensure!(count.parse::<u64>()? > 0, "missing base-files history");
+    eprintln!("Offline base-files commit count: {count}");
     execute(
         git().args(["config", "--local", "core.abbrev", "10"]),
         "ZWRT short SHA",
@@ -279,6 +288,64 @@ mod tests {
         ] {
             assert!(!valid_revision(rev, sha));
         }
+    }
+
+    #[test]
+    fn base_files_history_is_available_without_lazy_fetch() -> Result<()> {
+        use std::os::unix::fs::PermissionsExt;
+        let tmp = tempfile::tempdir()?;
+        let upstream = tmp.path().join("upstream");
+        fs::create_dir_all(upstream.join("package/base-files"))?;
+        fs::create_dir(upstream.join("scripts"))?;
+        let git = || {
+            let mut cmd = Command::new("git");
+            cmd.current_dir(&upstream);
+            cmd
+        };
+        execute(git().args(["init", "-q"]), "fixture")?;
+        execute(
+            git().args(["config", "uploadpack.allowFilter", "true"]),
+            "filter",
+        )?;
+        let getver = upstream.join("scripts/getver.sh");
+        fs::write(
+            &getver,
+            "#!/bin/sh\nprintf 'r2-'\ngit rev-parse --short HEAD\n",
+        )?;
+        fs::set_permissions(getver, fs::Permissions::from_mode(0o755))?;
+        for version in ["old", "current"] {
+            fs::write(upstream.join("package/base-files/Makefile"), version)?;
+            execute(git().args(["add", "."]), "fixture add")?;
+            execute(
+                git().args([
+                    "-c",
+                    "user.name=Fixture",
+                    "-c",
+                    "user.email=test@example.invalid",
+                    "commit",
+                    "--no-gpg-sign",
+                    "-qm",
+                    version,
+                ]),
+                "fixture commit",
+            )?;
+        }
+        let src = Source {
+            repo: format!("file://{}", upstream.display()),
+            commit: output(git().args(["rev-parse", "HEAD"]), "fixture HEAD")?,
+        };
+        let tree = tmp.path().join("zwrt");
+        get(&src, &tree, None)?;
+        zwrt_revision(&src, &tree)?;
+        let count = output(
+            Command::new("git")
+                .current_dir(tree.join("package/base-files"))
+                .env("GIT_ALLOW_PROTOCOL", "")
+                .args(["rev-list", "--count", "HEAD", "."]),
+            "offline base-files commit count",
+        )?;
+        assert_eq!(count, "2");
+        Ok(())
     }
 
     #[test]

@@ -6,7 +6,7 @@
 
 更新时修改清单并审查上游差异，重验补丁、标签、版本字符串、工具链、机型与驱动。单独提交更新，不自动跟踪最新分支。Rust 工具链、Cargo.lock、CI Action 提交和行为规范工具的摘要也要一起复核。不要为使检查通过而改写已批准样例。
 
-完整构建对 ZWRT 多取一次提交历史，用 `--filter=tree:0` 省去历史文件树和文件内容。临时跟踪分支仅指向锁定 SHA，供上游 `scripts/getver.sh` 计算修订次数。构建拒绝 `r0`、提交不匹配或镜像 `/etc/openwrt_release` 中修订号与描述不一致的产物。可在仓库根目录单独联网核对修订号。
+完整构建对 ZWRT 多取一次提交历史，用 `--filter=blob:none` 保留历史目录树，省去历史文件内容。临时跟踪分支仅指向锁定 SHA，供上游 `scripts/getver.sh` 计算修订次数。获取源码后会禁用 Git 传输并在 `package/base-files` 运行一次 `git rev-list --count HEAD .`，确认上游计算包版本时无需临时联网拉取目录树。构建拒绝 `r0`、提交不匹配或镜像 `/etc/openwrt_release` 中修订号与描述不一致的产物。可在仓库根目录单独联网核对修订号。
 
 ```bash
 cargo test --locked locked_zwrt_history -- --ignored --nocapture
