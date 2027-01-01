@@ -4,7 +4,25 @@
 
 [versions.toml](../versions.toml) 固定 [SagerNet/sing-box](https://github.com/SagerNet/sing-box)、[fxfall/ZWRT](https://github.com/fxfall/ZWRT)、[SagerNet/sing-box-dashboard](https://github.com/SagerNet/sing-box-dashboard) 的完整提交号，以及 Linux amd64 Go、Zig 版本和摘要。四个 feeds 由锁定的 ZWRT 提交提供，获取后逐一检查 HEAD。Go 模块由 go.sum 校验。工具链归档、Rust crates、Ubuntu 软件包、OpenWrt 的下载镜像仍从各自的来源取得。构建需要联网。
 
-更新时修改清单并审查上游差异，重验补丁、标签、版本字符串、工具链、机型与驱动。单独提交更新，不自动跟踪最新分支。Rust 工具链、Cargo.lock、CI Action 提交和行为规范工具的摘要也要一起复核。不要为使检查通过而改写已批准样例。
+## 版本检查
+
+在项目根目录用 Node.js 18 或更新版本、Git 和已认证的 GitHub CLI 运行只读查询。
+
+```bash
+node ci/upstream.cjs discover
+```
+
+命令从 SagerNet 的最新正式 Release 读取 `vX.Y.Z`，排除草稿和预发布版，再解析轻量标签或附注标签对应的提交。同时从 fxfall/ZWRT 的远端 HEAD 读取默认分支和提交。成功时输出 `sing_box.version`、`sing_box.commit`、`zwrt.branch` 和 `zwrt.commit`。任一查询失败会退出，不输出部分结果，不写入仓库。
+
+分开审查两个上游的变更。升级 sing-box 时同步更新清单中不带 `v` 的 `version` 和完整 `commit`。升级 ZWRT 时只更新对应的 `commit`。构建始终读取清单，最新版本查询不会改变构建输入。构建器在下载工具链前用 Node.js 和 Git 核对官方标签与锁定 SHA，网络失败或不一致时停止。单独联网复核锁定标签无需编译 sing-box 或固件。
+
+```bash
+cargo test --locked --bin zwrt-build tests::locked_sing_box_tag -- --exact --ignored
+```
+
+程序版本为 `X.Y.Z-zxsec-<本仓提交前12位>`。构建信息中 `versions.sing_box.commit` 指向上游源码，`commit` 指向本仓构建提交。Dashboard 和发布说明都核对完整程序版本。复用内核时请提供同次构建的附件，旧清单缺少版本字段会被拒绝。
+
+每次升级都要重验补丁、标签、版本字符串、工具链、机型与驱动。Rust 工具链、Cargo.lock、CI Action 提交和行为规范工具的摘要也要一起复核。不要为使检查通过而改写已批准样例。
 
 完整构建对 ZWRT 多取一次提交历史，用 `--filter=blob:none` 保留历史目录树，省去历史文件内容。临时跟踪分支仅指向锁定 SHA，供上游 `scripts/getver.sh` 计算修订次数。获取源码后会禁用 Git 传输并在 `package/base-files` 运行一次 `git rev-list --count HEAD .`，确认上游计算包版本时无需临时联网拉取目录树。构建拒绝 `r0`、提交不匹配或镜像 `/etc/openwrt_release` 中修订号与描述不一致的产物。可在仓库根目录单独联网核对修订号。
 
@@ -14,12 +32,10 @@ cargo test --locked locked_zwrt_history -- --ignored --nocapture
 
 ## 可重现的检查
 
-在空白检出中执行 README 的 Rust 检查和以下命令。
+在干净检出中运行与 PR 相同的工具和脚本检查。规范工具按固定摘要下载。
 
 ```bash
-bash tests/defaults.sh
-bash tests/draft.sh
-bash tests/ci-build.sh
+bash ci/validate.sh
 ```
 
 `defaults.sh` 模拟 UCI 与 procd。`draft.sh` 使用 Node.js、临时 Git 历史和模拟 gh 测试草稿发布。`ci-build.sh` 用模拟构建器检查两种模式的清单交接、旧目录干扰和内核不一致。三项检查均不访问实际设备或发布接口。若已有大量构建缓存，可以用 git checkout-index 把暂存内容导出到新的干净目录再做规范检查。通过这些测试不能替代固件解包、上机或真实云端测试。

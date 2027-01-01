@@ -63,9 +63,10 @@ for MODE in sing-box full; do
   if [[ $MODE == full ]]; then sample=14-full; count=6; else sample=13-core; count=3; fi
   dir="$work/$MODE"
   cp -r "$root/spec/cases/$sample.in/out" "$dir"
-  jq --arg sha "$GITHUB_SHA" '
-    .commit=$sha | .sing_box_version=("1.14.13-zxsec-"+$sha[:12]) |
-    .versions={sing_box:{commit:$sha},zwrt:{commit:$sha},dashboard:{commit:$sha},
+  version=2.5.17
+  jq --arg sha "$GITHUB_SHA" --arg version "$version" '
+    .commit=$sha | .sing_box_version=($version+"-zxsec-"+$sha[:12]) |
+    .versions={sing_box:{commit:$sha,version:$version},zwrt:{commit:$sha},dashboard:{commit:$sha},
                go:{version:"1.26.12"},zig:{version:"0.14.1"}} |
     if .mode=="full" then .zwrt_release="25.12-SNAPSHOT" | .zwrt_revision=("r42-"+$sha[:10]) else . end
   ' "$root/spec/cases/$sample.in/out/build-info.json" >"$dir/build-info.json"
@@ -82,8 +83,11 @@ for MODE in sing-box full; do
   draft || { cat "$work/result"; exit 1; }
   draft
   jq -e --argjson n "$count" '.draft and (.assets|length==$n)' "$FAKE_DB" >/dev/null
-  jq -e '(.name|contains("v1.14.13") and endswith("Build 7") and test("[0-9]{4}\\.[0-9]{2}\\.[0-9]{2}"))
+  jq -e --arg version "$version" '(.name|contains("v"+$version) and endswith("Build 7") and test("[0-9]{4}\\.[0-9]{2}\\.[0-9]{2}"))
     and (.body|contains("修复无线初始化") and contains("SHA256SUMS") and contains("actions/runs/123"))' "$FAKE_DB" >/dev/null
+  mkdir "$work/mismatch-$MODE"
+  jq '.versions.sing_box.version="2.5.18"' "$dir/build-info.json" >"$work/mismatch-$MODE/build-info.json"
+  if (cd "$work/mismatch-$MODE" && node "$root/ci/release-notes.cjs" "$work/source" <<<'[]' 2>/dev/null); then exit 1; fi
   if [[ $MODE == full ]]; then
     jq -e '(.name|startswith("ZWRT G7615AV5")) and
       (.body|contains("r42-") and contains("Trouvai11e") and contains("非商业") and

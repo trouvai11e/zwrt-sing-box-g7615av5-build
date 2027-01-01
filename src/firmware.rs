@@ -187,7 +187,8 @@ fn customize(tree: &Path, ui: &Path, core: &VerifiedCore) -> Result<()> {
         Command::new("sh")
             .arg("tests/dashboard.sh")
             .arg(core.bin())
-            .arg(ui),
+            .arg(ui)
+            .arg(&core.version),
         "native Dashboard and API",
     )?;
     let files = tree.join("files");

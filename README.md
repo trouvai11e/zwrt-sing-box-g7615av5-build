@@ -6,7 +6,9 @@
 
 ## 针对 ZX279133 的 sing-box 优化
 
-本仓从 [sing-box 1.14.13](https://github.com/SagerNet/sing-box/tree/e154af25aba0511eb2d8efd89178c5e2ed619007) 构建 ARM64 静态程序，应用 [ZXSEC 补丁](patches/sing-box/0001-zxsec.patch)。正式固件内置这份程序和官方离线 Dashboard。单独下载的内核与同一次完整构建使用相同的二进制文件。
+本仓从 [versions.toml](versions.toml) 锁定的 [sing-box](https://github.com/SagerNet/sing-box) 正式版构建 ARM64 静态程序，应用 [ZXSEC 补丁](patches/sing-box/0001-zxsec.patch)。正式固件内置这份程序和官方离线 Dashboard。单独下载的内核与同一次完整构建使用相同的二进制文件。
+
+用 `node ci/upstream.cjs discover` 查询最新正式版和 ZWRT 默认分支的提交。命令仅读取上游并输出 JSON。依赖、锁定规则和验证步骤见[版本检查](docs/build.md#版本检查)。
 
 | 处理环节 | G7615AV5 上的行为 |
 | --- | --- |
@@ -25,7 +27,7 @@ Prism 的动态直连集合按目的 IP 匹配。若命中规则或之前检查�
 
 ## 获取固件
 
-在默认分支手动运行 Actions 中的 `G7615AV5`。推送与定时任务都不会启动构建。每个成功的手动运行对应一份 Release 草稿，需仓库维护者审查后自行发布。Actions 的独立内核也可单独下载。
+在默认分支手动运行 Actions 中的 `G7615AV5`。推送与定时任务都不会启动固件或 sing-box 编译。面向 `main` 的 PR 运行只读的 `Project Validation`，检查构建工具、脚本和上游标签。每个成功的手动构建对应一份 Release 草稿，需仓库维护者审查后自行发布。Actions 的独立内核也可单独下载。
 
 | 模式 | 附件 |
 | --- | --- |

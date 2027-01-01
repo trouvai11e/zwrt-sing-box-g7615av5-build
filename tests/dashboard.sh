@@ -2,6 +2,7 @@
 set -eu
 core=$(realpath "$1")
 ui=$(realpath "$2")
+expected=${3:?expected full sing-box version}
 test -s "$ui/index.html"
 test ! -e "$ui/.etag"
 work=$(mktemp -d)
@@ -29,5 +30,5 @@ call
 grep -aiq 'grpc-status: *16' "$work/response"
 call -H 'Authorization: Bearer fixture-only'
 grep -aiq 'grpc-status: *0' "$work/response"
-grep -aFq '1.14.13-zxsec-' "$work/response"
+grep -aFq -- "$expected" "$work/response"
 echo 'PASS Dashboard static files, GetVersion unauthenticated and authenticated'

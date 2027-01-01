@@ -25,18 +25,8 @@ jobs:
           persist-credentials: false
       - name: Prepare build host
         run: bash ci/host.sh core
-      - name: Check formatting and lint
-        run: |
-          cargo fmt --check
-          cargo check --locked --all-targets
-          cargo clippy --locked --all-targets -- -D warnings
-      - name: Test and check approved cases before downloading upstream trees
-        run: |
-          cargo test --locked
-          bash ci/spec.sh
-          bash tests/defaults.sh
-          bash tests/draft.sh
-          bash tests/ci-build.sh
+      - name: Check build tooling and approved cases
+        run: bash ci/validate.sh
       - name: Build sing-box
         id: build
         run: bash ci/build.sh sing-box

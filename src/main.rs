@@ -43,6 +43,32 @@ struct Source {
 }
 #[derive(Debug, Clone, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
+struct SingBox {
+    #[serde(flatten)]
+    source: Source,
+    // Check the pin and handoff directory before reporting a missing version.
+    #[serde(default)]
+    version: String,
+}
+impl SingBox {
+    fn check_tag(&self) -> Result<()> {
+        build::execute(
+            Command::new("node").args([
+                "ci/upstream.cjs",
+                "check",
+                &self.version,
+                &self.source.commit,
+            ]),
+            "sing-box release tag",
+        )
+    }
+
+    fn build_version(&self, id: &Commit) -> String {
+        format!("{}-zxsec-{}", self.version, &id.0[..12])
+    }
+}
+#[derive(Debug, Clone, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
 struct Tool {
     version: String,
     sha256: String,
@@ -50,7 +76,7 @@ struct Tool {
 #[derive(Debug, Clone, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 struct Versions {
-    sing_box: Source,
+    sing_box: SingBox,
     zwrt: Source,
     dashboard: Source,
     go: Tool,
@@ -67,7 +93,7 @@ impl Versions {
         let s = fs::read_to_string("versions.toml").context("missing versions.toml")?;
         let v: Self = toml::from_str(&s).context("invalid versions.toml")?;
         for (name, repo, src) in [
-            ("sing_box", "SagerNet/sing-box", &v.sing_box),
+            ("sing_box", "SagerNet/sing-box", &v.sing_box.source),
             ("zwrt", "fxfall/ZWRT", &v.zwrt),
             ("dashboard", "SagerNet/sing-box-dashboard", &v.dashboard),
         ] {
@@ -145,6 +171,7 @@ fn run(action: Action) -> Result<()> {
             if from.as_ref().is_some_and(|d| !d.is_dir()) {
                 bail!("missing core directory")
             }
+            ensure!(!v.sing_box.version.is_empty(), "missing sing_box.version");
             let id = Commit::current()?;
             let result = build::run(mode, from.as_deref(), &v, &id)?;
             println!("{}", result.display());
@@ -187,5 +214,32 @@ mod tests {
         assert!(!hex("main", 40));
         assert!(!hex(&"f".repeat(39), 40));
         assert!(!hex(&"G".repeat(40), 40));
+    }
+
+    #[test]
+    fn reject_unknown_release_fields() {
+        let lock =
+            include_str!("../versions.toml").replace("[sing_box]", "[sing_box]\ntag = 'main'");
+        assert!(toml::from_str::<Versions>(&lock).is_err());
+    }
+
+    #[test]
+    fn version_follows_lock_and_build_commit() -> Result<()> {
+        let mut v = Versions::read()?;
+        v.sing_box.version = "2.5.17".into();
+        let metadata = serde_json::to_value(&v)?;
+        assert_eq!(metadata["sing_box"]["commit"], v.sing_box.source.commit);
+        assert_eq!(metadata["sing_box"]["version"], "2.5.17");
+        assert_eq!(
+            v.sing_box.build_version(&Commit("a".repeat(40))),
+            "2.5.17-zxsec-aaaaaaaaaaaa"
+        );
+        Ok(())
+    }
+
+    #[test]
+    #[ignore = "checks the pinned release tag on GitHub without downloading sources"]
+    fn locked_sing_box_tag() -> Result<()> {
+        Versions::read()?.sing_box.check_tag()
     }
 }

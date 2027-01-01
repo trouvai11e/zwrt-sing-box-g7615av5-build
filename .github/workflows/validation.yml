@@ -1,0 +1,21 @@
+name: Validate pull request
+on:
+  pull_request:
+    branches: [main]
+permissions:
+  contents: read
+jobs:
+  validation:
+    name: Project Validation
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Prepare test tools
+        run: bash ci/host.sh core
+      - name: Check build tooling and approved cases
+        run: bash ci/validate.sh
+      - name: Compare locked sing-box commit with the official release tag
+        run: cargo test --locked --bin zwrt-build tests::locked_sing_box_tag -- --exact --ignored
