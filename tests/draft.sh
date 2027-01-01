@@ -37,7 +37,12 @@ case "$1" in
   "$url/42")
     if [[ $# -eq 1 ]]; then cat "$db"; else
       [[ $2 == --method && $3 == PATCH && "$*" != *"draft=false"* ]]
-      jq --arg notes "${5#body=}" '.body=$notes' "$db" > "$db.new"
+      # A body-only update can replace the intended draft tag with untagged-*.
+      tag=untagged-fixture
+      for arg in "$@"; do
+        if [[ $arg == tag_name=* ]]; then tag=${arg#tag_name=}; fi
+      done
+      jq --arg notes "${5#body=}" --arg tag "$tag" '.body=$notes | .tag_name=$tag' "$db" > "$db.new"
       mv "$db.new" "$db"
     fi ;;
   --method)

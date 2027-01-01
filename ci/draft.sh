@@ -57,5 +57,7 @@ done
 saved=$(state)
 [[ $(jq '.assets|length' <<<"$saved") -eq "${#files[@]}" ]]
 for name in "${files[@]}"; do check_asset "$name" <<<"$saved"; done
-gh api "$base/$id" --method PATCH -f body="$notes" --silent
+# Keep the run identity explicit when replacing the pending draft notes.
+gh api "$base/$id" --method PATCH -f body="$notes" -f tag_name="$tag" \
+  -f target_commitish="$GITHUB_SHA" -F draft=true --silent
 state | jq -r .html_url
