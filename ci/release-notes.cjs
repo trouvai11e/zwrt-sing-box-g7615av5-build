@@ -79,4 +79,9 @@ if (full) {
 }
 lines.push('', '### 本次更新', '', changes(), '',
     `[查看使用说明](${url}/blob/${sha}/README.md) · 上游版本见 ${code('build-info.json')}，附件摘要见 ${code('SHA256SUMS')}。`);
-process.stdout.write(JSON.stringify({ title, notes: lines.join('\n') }));
+const pr = process.env.CANDIDATE_PR;
+if (pr) {
+    assert.match(pr, /^[1-9]\d{0,14}$/);
+    lines.unshift(`> [PR #${pr}](${url}/pull/${pr}) 的候选产物，待实机验收。请勿直接发布此草稿。`, '');
+}
+process.stdout.write(JSON.stringify({ title: pr ? `[Candidate #${pr}] ${title}` : title, notes: lines.join('\n') }));

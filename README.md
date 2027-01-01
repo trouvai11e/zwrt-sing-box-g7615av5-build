@@ -27,6 +27,8 @@ Prism 的动态直连集合按目的 IP 匹配。若命中规则或之前检查�
 
 ## 获取固件
 
+测试升级 PR 时，从 `main` 手动运行 [Build Candidate](.github/workflows/candidate.yml)，填写 PR 编号并选择模式。只接受同仓库单独更新一项上游的版本清单。候选产物带有独立验收报告，草稿标题以 `[Candidate #编号]` 开头。请勿直接发布候选草稿。详见[候选验收与回退](docs/build.md#候选验收与回退)。
+
 在默认分支手动运行 Actions 中的 `G7615AV5`。推送与定时任务都不会启动固件或 sing-box 编译。面向 `main` 的 PR 运行只读的 `Project Validation`，检查构建工具、脚本和上游标签。每个成功的手动构建对应一份 Release 草稿，需仓库维护者审查后自行发布。Actions 的独立内核也可单独下载。
 
 | 模式 | 附件 |
@@ -34,7 +36,7 @@ Prism 的动态直连集合按目的 IP 匹配。若命中规则或之前检查�
 | `sing-box` | `sing-box-linux-arm64-zxsec.gz`、`build-info.json`、`SHA256SUMS` |
 | `full` | 上述附件和 `sysupgrade.bin`、`initramfs.itb`、`config.buildinfo` |
 
-下载后在附件目录运行 `sha256sum -c SHA256SUMS`。以对应运行记录和源提交核对附件来源。上传失败时草稿可能不完整，重跑会核对已上传摘要并续传，不覆盖已公开版本。
+下载后在附件目录运行 `sha256sum -c SHA256SUMS`。以对应运行记录和源提交核对附件来源。上传失败时草稿可能不完整。普通主分支构建重跑时核对已上传摘要并续传，不覆盖已公开版本。候选构建请重新手动发起独立运行，保留原运行用于排查。
 
 ### 发布标题、Tag 和系统版本
 

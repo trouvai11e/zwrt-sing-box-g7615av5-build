@@ -22,6 +22,14 @@ pub(crate) fn phase<T>(name: &str, run: impl FnOnce() -> Result<T>) -> Result<T>
     let status = if result.is_ok() { "OK" } else { "FAILED" };
     if actions {
         eprintln!("::endgroup::");
+        if env::var_os("ZWRT_SAMPLE_STAGES").is_some()
+            && let Err(e) = execute(
+                Command::new("node").args(["ci/runner.cjs", "sample", name]),
+                "sample resources",
+            )
+        {
+            eprintln!("Cannot sample {name}: {e}");
+        }
         if let Some(path) = env::var_os("GITHUB_STEP_SUMMARY")
             && let Err(err) = fs::OpenOptions::new()
                 .append(true)
