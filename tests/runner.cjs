@@ -1,0 +1,67 @@
+'use strict';
+
+const { test } = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const { spawnSync } = require('node:child_process');
+const { reclaim, requireSpace, pressure } = require('../ci/runner.cjs');
+
+const repo = 'trouvai11e/zwrt-sing-box-g7615av5-build';
+const env = {
+    GITHUB_ACTIONS: 'true', HOSTED: 'github-hosted', RUNNER_OS: 'Linux', VISIBILITY: 'public',
+    GITHUB_REPOSITORY: repo, MODE: 'full', GITHUB_EVENT_NAME: 'workflow_dispatch',
+    GITHUB_REF: 'refs/heads/main', GITHUB_WORKFLOW_REF: repo + '/.github/workflows/candidate.yml@refs/heads/main',
+};
+
+test('only approved hosted full runs are eligible for cleanup', () => {
+    for (const key of Object.keys(env)) {
+        reclaim({ ...env, [key]: 'unexpected' }, () => 0, () => assert.fail(key));
+    }
+});
+
+test('skip cleanup with enough space, recheck between fixed SDK paths', () => {
+    const called = [];
+    reclaim(env, () => 85 * 1024, path => called.push(path));
+    assert.deepEqual(called, []);
+    reclaim(env, () => (30 + 5 * called.length) * 1024, path => called.push(path));
+    assert.deepEqual(called, ['/usr/local/lib/android/sdk', '/usr/share/dotnet']);
+    const all = [];
+    reclaim(env, () => 0, path => all.push(path));
+    assert.deepEqual(all, [...called, '/opt/ghc', '/usr/local/.ghcup', '/usr/share/swift']);
+});
+
+test('stop before building on low space and distinguish warning from emergency', () => {
+    requireSpace(28 * 1024);
+    assert.throws(() => requireSpace(28 * 1024 - 1), /28 GiB/);
+    assert.equal(pressure(5 * 1024), false);
+    assert.equal(pressure(5 * 1024 - 1), true);
+    assert.throws(() => pressure(2 * 1024 - 1), /stopping/);
+});
+
+test('the monitor preserves the exit status and stops a simulated full job', () => {
+    fs.mkdirSync('tmp', { recursive: true });
+    const dir = fs.mkdtempSync(process.cwd() + '/tmp/runner-');
+    fs.mkdirSync(dir + '/ci');
+    fs.writeFileSync(dir + '/ci/build.sh', 'test "$1" = full || exit 2\necho started\n' +
+        'if [ "$CASE" = low ]; then sleep 20; fi\nexit "$CASE"\n');
+    const preload = dir + '/fixture.cjs';
+    fs.writeFileSync(preload, `
+        let first = true;
+        require('node:fs').statfsSync = () => {
+            const free = first || process.env.CASE !== 'low' ? 40 : 1;
+            first = false;
+            return { bavail: free, bsize: 1024 ** 3 };
+        };
+        const timer = global.setInterval;
+        global.setInterval = fn => timer(fn, 250);
+    `);
+    for (const scenario of ['0', '1', 'low']) {
+        const result = spawnSync(process.execPath, ['-r', preload, require.resolve('../ci/runner.cjs'), 'build'], {
+            cwd: dir, encoding: 'utf8', timeout: 15000,
+            env: { ...process.env, RUNNER_TEMP: dir, CASE: scenario },
+        });
+        assert.equal(result.status, scenario === '0' ? 0 : 1, result.stderr);
+        assert.match(result.stdout, /started/);
+        if (scenario === 'low') assert.match(result.stderr, /less than 2 GiB/);
+    }
+});

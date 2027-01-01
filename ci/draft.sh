@@ -15,8 +15,8 @@ esac
 root=$PWD
 renderer=$(realpath "$(dirname "$0")/release-notes.cjs")
 cd "$1"
-printf '%s  SHA256SUMS\n' "$EXPECTED" | sha256sum -c -
-sha256sum -c --strict SHA256SUMS
+printf '%s  SHA256SUMS\n' "$EXPECTED" | sha256sum -c - >&2
+sha256sum -c --strict SHA256SUMS >&2
 tag="g7615av5-$MODE-$GITHUB_RUN_ID"
 base="repos/$GITHUB_REPOSITORY/releases"
 releases=$(gh api "$base?per_page=100" --paginate --slurp |
@@ -60,4 +60,8 @@ for name in "${files[@]}"; do check_asset "$name" <<<"$saved"; done
 # Keep the run identity explicit when replacing the pending draft notes.
 gh api "$base/$id" --method PATCH -f body="$notes" -f tag_name="$tag" \
   -f target_commitish="$GITHUB_SHA" -F draft=true --silent
-state | jq -r .html_url
+if [[ -n ${CANDIDATE_PR:-} ]]; then
+  state | jq -ce '{id,html_url,tag_name}'
+else
+  state | jq -r .html_url
+fi

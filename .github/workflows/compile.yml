@@ -1,0 +1,175 @@
+name: Compile locked sources
+on:
+  workflow_call:
+    inputs:
+      source:
+        type: string
+        required: true
+      mode:
+        type: string
+        required: true
+      cache:
+        type: boolean
+        default: true
+      candidate:
+        type: boolean
+        default: false
+    outputs:
+      checksum:
+        value: ${{ inputs.mode == 'full' && jobs.firmware.outputs.checksum || inputs.mode == 'sing-box' && jobs.core.outputs.checksum || '' }}
+      artifact:
+        value: ${{ inputs.mode == 'full' && jobs.firmware.outputs.artifact || inputs.mode == 'sing-box' && jobs.core.outputs.artifact || '' }}
+permissions:
+  contents: read
+env:
+  SOURCE_SHA: ${{ inputs.source }}
+jobs:
+  core:
+    runs-on: ubuntu-24.04
+    if: >-
+      github.ref == 'refs/heads/main' && github.event_name == 'workflow_dispatch' &&
+      (inputs.mode == 'full' || inputs.mode == 'sing-box') &&
+      ((inputs.candidate && github.run_attempt == 1) || (!inputs.candidate && inputs.source == github.sha))
+    outputs:
+      checksum: ${{ steps.verify.outputs.checksum }}
+      artifact: ${{ steps.upload.outputs.artifact-id }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.source }}
+          persist-credentials: false
+      - name: Prepare build host
+        run: bash ci/host.sh core
+      - name: Check build tooling and approved cases
+        run: bash ci/validate.sh
+      - name: Build sing-box
+        id: build
+        run: env GITHUB_SHA="$SOURCE_SHA" bash ci/build.sh sing-box
+      - name: Verify sing-box
+        id: verify
+        env:
+          FOLDER: ${{ steps.build.outputs.folder }}
+        run: env GITHUB_SHA="$SOURCE_SHA" bash ci/build.sh verify sing-box
+      - name: Upload core artifact
+        id: upload
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: core-${{ github.run_id }}
+          path: ${{ steps.build.outputs.folder }}/
+          if-no-files-found: error
+          compression-level: 0
+          overwrite: ${{ !inputs.candidate }}
+  firmware:
+    needs: core
+    if: inputs.mode == 'full' && needs.core.outputs.artifact != '' && (!inputs.candidate || github.run_attempt == 1)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 360
+    outputs:
+      checksum: ${{ steps.verify.outputs.checksum }}
+      artifact: ${{ steps.upload.outputs.artifact-id }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ inputs.source }}
+          persist-credentials: false
+      - name: Prepare build host and check resources
+        run: |
+          node ci/runner.cjs sample "Runner"
+          bash ci/host.sh full
+          node ci/runner.cjs sample "Dependencies"
+      - name: Download core artifact
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          artifact-ids: ${{ needs.core.outputs.artifact }}
+          merge-multiple: true
+          path: tmp/input
+      - name: Check core manifest before restoring sources
+        env:
+          CORE_SUM: ${{ needs.core.outputs.checksum }}
+        run: printf '%s  tmp/input/SHA256SUMS\n' "$CORE_SUM" | sha256sum -c -
+      - name: Check disposable runner space before restoring caches
+        env:
+          VISIBILITY: ${{ github.event.repository.visibility }}
+          HOSTED: ${{ runner.environment }}
+          MODE: ${{ inputs.mode }}
+        run: node ci/runner.cjs prepare
+      - name: Restore verified source archives
+        id: dl
+        if: inputs.cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: tmp/verified-dl
+          key: zwrt-dl-v2-${{ runner.arch }}-${{ hashFiles('versions.toml', 'configs/*', 'patches/zwrt/*') }}-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: |
+            zwrt-dl-v2-${{ runner.arch }}-${{ hashFiles('versions.toml', 'configs/*', 'patches/zwrt/*') }}-
+            zwrt-dl-v2-${{ runner.arch }}-
+      - name: Restore compiler cache
+        id: compiler
+        if: inputs.cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: tmp/ccache
+          key: zwrt-ccache-v2-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('versions.toml', 'ci/host.sh') }}-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: |
+            zwrt-ccache-v2-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('versions.toml', 'ci/host.sh') }}-
+      - name: Prepare working caches
+        run: |
+          if [[ -d tmp/verified-dl ]]; then mv -T tmp/verified-dl tmp/dl; fi
+          mkdir -p tmp/dl tmp/ccache
+          CCACHE_DIR="$PWD/tmp/ccache" ccache -z
+          node ci/runner.cjs capacity
+      - name: Build and inspect rescue and sysupgrade images
+        id: build
+        run: env GITHUB_SHA="$SOURCE_SHA" node ci/runner.cjs build
+      - name: Verify firmware artifacts and core identity
+        id: verify
+        env:
+          FOLDER: ${{ steps.build.outputs.folder }}
+        run: env GITHUB_SHA="$SOURCE_SHA" bash ci/build.sh verify full
+      - name: Save verified source archives
+        id: save_dl
+        if: >-
+          inputs.cache && !cancelled() && !inputs.candidate && steps.dl.outputs.cache-primary-key != '' &&
+          ((steps.verify.outcome == 'success' && steps.build.outputs.sources == 'success') ||
+          (steps.build.outcome == 'failure' && steps.build.outputs.sources == 'compile-failed'))
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: tmp/verified-dl
+          key: ${{ steps.dl.outputs.cache-primary-key }}
+      - name: Save compiler cache after verification
+        id: save_compiler
+        if: success() && !inputs.candidate && steps.verify.outcome == 'success' && steps.compiler.outputs.cache-primary-key != ''
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: tmp/ccache
+          key: ${{ steps.compiler.outputs.cache-primary-key }}
+      - name: Report cache statistics and disk usage
+        if: ${{ !cancelled() }}
+        env:
+          DL_KEY: ${{ steps.dl.outputs.cache-matched-key }}
+          CC_KEY: ${{ steps.compiler.outputs.cache-matched-key }}
+          ARCHIVES: ${{ steps.build.outputs.archives }}
+          DL_SAVE: ${{ steps.save_dl.outcome }}
+          CC_SAVE: ${{ steps.save_compiler.outcome }}
+        run: |
+          {
+            echo '### Caches and disk'
+            echo '~~~'
+            echo "Sources restored: ${DL_KEY:-miss}"
+            echo "Compiler restored: ${CC_KEY:-miss}"
+            echo "Verified archives: ${ARCHIVES:-0}"
+            echo "Save steps: sources=$DL_SAVE compiler=$CC_SAVE"
+            [[ -d tmp/ccache ]] && CCACHE_DIR="$PWD/tmp/ccache" CCACHE_MAXSIZE=4GiB ccache -s || echo 'ccache stats unavailable'
+            df -h .
+            echo '~~~'
+          } >> "$GITHUB_STEP_SUMMARY"
+          node ci/runner.cjs report
+      - name: Upload firmware artifacts
+        id: upload
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: firmware-${{ github.run_id }}
+          path: ${{ steps.build.outputs.folder }}/
+          if-no-files-found: error
+          compression-level: 0
+          overwrite: ${{ !inputs.candidate }}

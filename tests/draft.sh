@@ -111,3 +111,7 @@ for MODE in sing-box full; do
   if draft; then exit 1; fi
   echo "PASS $MODE interrupted upload, resume, duplicate, bad digest, published release"
 done
+
+# Reuse only the fake release API above for the complete candidate handoff.
+cd "$root"
+node tests/candidate.cjs "$work"
