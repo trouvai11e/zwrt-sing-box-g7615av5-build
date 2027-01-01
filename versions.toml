@@ -1,5 +1,6 @@
 [sing_box]
 repo = "https://github.com/SagerNet/sing-box.git"
+version = "1.14.13"
 commit = "e154af25aba0511eb2d8efd89178c5e2ed619007"
 
 [zwrt]

@@ -3,6 +3,7 @@
 const fs = require('node:fs');
 const { execFileSync } = require('node:child_process');
 const assert = require('node:assert/strict');
+const { stable } = require('./upstream.cjs');
 const { MODE, GITHUB_SHA: sha, GITHUB_RUN_ID: run, GITHUB_RUN_NUMBER: number, GITHUB_REPOSITORY: repo } = process.env;
 const full = MODE === 'full';
 const url = `https://github.com/${repo}`;
@@ -15,8 +16,8 @@ const commit = (source, hash) => `[${hash.slice(0, 12)}](https://github.com/${so
 assert.equal(info.commit, sha);
 assert.equal(info.mode, MODE);
 assert.equal(info.target, 'zte_g7615av5');
-assert.match(info.sing_box_version, /^\d+\.\d+\.\d+-zxsec-[0-9a-f]{12}$/);
-assert.ok(info.sing_box_version.endsWith(sha.slice(0, 12)));
+const version = stable(sing_box.version);
+assert.equal(info.sing_box_version, `${version}-zxsec-${sha.slice(0, 12)}`);
 for (const src of [sing_box, zwrt, dashboard]) assert.match(src.commit, /^[0-9a-f]{40}$/);
 for (const tool of [go, zig]) assert.match(tool.version, /^\d+\.\d+\.\d+$/);
 if (full) {
@@ -51,7 +52,6 @@ function changes() {
 
 const date = new Intl.DateTimeFormat('sv-SE', { timeZone: 'Asia/Shanghai' })
     .format(new Date()).replaceAll('-', '.');
-const version = info.sing_box_version.split('-')[0];
 const title = full
     ? `ZWRT G7615AV5 · ${date} · sing-box v${version} · Build ${number}`
     : `sing-box v${version} ZXSEC · ARM64 · ${date} · Build ${number}`;

@@ -36,6 +36,7 @@ pub(crate) fn prepare(
     let src = tmp.join("sing-box");
     let bin = tmp.join("sing-box-zxsec");
     let gz = out.join(CORE);
+    let version = v.sing_box.build_version(id);
     if let Some(dir) = from {
         verify::check(dir, Mode::SingBox, id)?;
         let metadata: serde_json::Value =
@@ -44,6 +45,10 @@ pub(crate) fn prepare(
             metadata["versions"] == serde_json::to_value(v)?,
             "upstream mismatch"
         );
+        ensure!(
+            metadata["sing_box_version"] == version,
+            "core version mismatch"
+        );
         fs::copy(dir.join(CORE), &gz)?;
         gzip(&gz, &bin, true)?;
         ensure!(
@@ -51,6 +56,7 @@ pub(crate) fn prepare(
             "uncompressed core mismatch"
         );
     }
+    v.sing_box.check_tag()?;
     let path = build::setup_tools(v, tmp)?;
     let go = || {
         let mut cmd = Command::new("go");
@@ -68,11 +74,10 @@ pub(crate) fn prepare(
             && output(zig.arg("version"), "zig version")? == v.zig.version,
         "toolchain version mismatch"
     );
-    let version = format!("1.14.13-zxsec-{}", &id.0[..12]);
     let tags = include_str!("../configs/tags").trim();
     let elf = tmp.join("unpacked");
     if from.is_none() {
-        get(&v.sing_box, &src, Some("patches/sing-box"))?;
+        get(&v.sing_box.source, &src, Some("patches/sing-box"))?;
         ensure!(
             format!(
                 "{},with_musl",
