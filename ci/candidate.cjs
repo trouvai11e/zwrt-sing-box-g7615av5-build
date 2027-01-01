@@ -59,10 +59,14 @@ function resolve(env, api = github) {
     assert.equal(pr.number, Number(PR));
     assert.equal(pr.state, 'open');
     assert.equal(pr.merged, false);
+    assert.equal(pr.base.sha, base, 'main advanced');
+    return snapshot(pr, base, MODE, api);
+}
+
+function snapshot(pr, base, MODE, api) {
     assert.equal(pr.base.repo.full_name, repo);
     assert.equal(pr.head.repo.full_name, repo);
     assert.equal(pr.base.ref, 'main');
-    assert.equal(pr.base.sha, base, 'main advanced');
     const head = pr.head.sha;
     assert.match(head, sha);
     git('merge-base', '--is-ancestor', base, head);
@@ -116,8 +120,9 @@ function draft(env, api = github) {
     assert.ok(Number.isSafeInteger(release.id) && release.id > 0);
     assert.deepEqual(resolve(env, api), snapshot, 'candidate changed during upload');
     const report = {
-        schema: 1, ...snapshot, build_run_id: run, build_attempt: env.GITHUB_RUN_ATTEMPT,
+        schema: 2, ...snapshot, build_run_id: run, build_attempt: env.GITHUB_RUN_ATTEMPT,
         artifact_id: artifact, release_id: release.id, tag: release.tag_name,
+        asset_ids: release.asset_ids,
         manifest_sha256: EXPECTED, versions: info.versions,
         files: Object.fromEntries(manifest.toString().trimEnd().split('\n').map(line => [line.slice(66), line.slice(0, 64)])),
         hardware_acceptance: 'pending',
@@ -127,7 +132,7 @@ function draft(env, api = github) {
         `[验收用草稿](${release.html_url}) · Artifact ${artifact} · 等待实机验收\n`);
 }
 
-module.exports = { resolve, draft };
+module.exports = { resolve, draft, snapshot, repo, sha, number, digest, git, github };
 if (require.main === module) {
     const env = process.env;
     if (process.argv[2] === 'resolve') {

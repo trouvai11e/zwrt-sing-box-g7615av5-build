@@ -1,0 +1,66 @@
+name: Publish Candidate
+on:
+  workflow_dispatch:
+    inputs:
+      run_id:
+        description: 已合并升级 PR 对应的 Build Candidate 运行 ID
+        type: string
+        required: true
+      accepted:
+        description: 已完成该运行的实机验收并确认回退方案
+        type: boolean
+        default: false
+      publish:
+        description: 已获正式发布批准，立即公开原草稿（默认仅核验）
+        type: boolean
+        default: false
+permissions: {}
+concurrency:
+  group: publish-candidate
+  cancel-in-progress: false
+jobs:
+  promote:
+    if: github.ref == 'refs/heads/main' && github.repository == 'trouvai11e/zwrt-sing-box-g7615av5-build'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      actions: read
+      pull-requests: read
+      # Access to unpublished drafts also requires push access.
+      contents: write
+    env:
+      BUILD_ID: ${{ inputs.run_id }}
+      ACCEPTED: ${{ inputs.accepted }}
+      PUBLISH: ${{ inputs.publish }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Identify original artifacts
+        id: pin
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: node ci/promote.cjs select
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          github-token: ${{ github.token }}
+          run-id: ${{ inputs.run_id }}
+          artifact-ids: ${{ steps.pin.outputs.receipt }}
+          merge-multiple: true
+          digest-mismatch: error
+          path: tmp/receipt
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          github-token: ${{ github.token }}
+          run-id: ${{ inputs.run_id }}
+          artifact-ids: ${{ steps.pin.outputs.package }}
+          merge-multiple: true
+          digest-mismatch: error
+          path: tmp/release
+      - name: Verify merged tree and original bytes, publish only on explicit confirmation
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PIN: ${{ steps.pin.outputs.pin }}
+        run: node ci/promote.cjs verify

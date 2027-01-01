@@ -50,10 +50,19 @@ bash ci/validate.sh
 
 1. 从最新 `main` 创建同仓库的 `upgrade/sing-box-*` 或 `upgrade/zwrt-*` 分支。每个 PR 只修改 `versions.toml`。sing-box 同时变更版本和提交，ZWRT 只变更提交。补丁或脚本调整需先单独审查合并。等待对应提交通过 `Project Validation`。
 2. 确认需要试编后，在 Actions 的 `Build Candidate` 选择 `main`，填写数字 PR 编号。ZWRT 必须选择 `full`，sing-box 可先选 `sing-box`。取消勾选 `cache` 可跳过 ZWRT 下载和编译缓存恢复。候选任务不保存这两种缓存。
-3. 在 Summary 核对基准、候选提交、源码树、上游版本和补丁摘要。编译和复核通过后，下载 `firmware-<Run ID>` 或 `core-<Run ID>`，以及 `validation-<Run ID>-1` 中单独保存的 `validation-report.json`。草稿与对应 Artifact 使用同一组文件。报告包含提交、验证运行、产物和草稿 ID、工具链、清单与文件摘要。实机状态初始为 `pending`。
+3. 在 Summary 核对基准、候选提交、源码树、上游版本和补丁摘要。编译和复核通过后，下载 `firmware-<Run ID>` 或 `core-<Run ID>`，以及 `validation-<Run ID>-1` 中单独保存的 `validation-report.json`。草稿与对应 Artifact 使用同一组文件。报告包含提交、验证运行、产物和草稿 ID、附件 ID、工具链、清单与文件摘要。报告保留生成时的 `pending` 状态，验收结果另行记录。
 4. 对照报告核对运行号和 `SHA256SUMS` 的 SHA-256，再在附件目录执行 `sha256sum -c SHA256SUMS`。确认机型、回退固件和配置备份后，按[实机记录](operations.md#实机记录)验收。候选不得直接发布。若设备异常，保留既有正式版和诊断资料，停止合并。
 
-候选和正式入口共用只读的 [compile.yml](../.github/workflows/compile.yml)。候选固定检出已检查的提交，草稿任务在独立运行器使用主分支代码复核。PR 关闭、提交变化、主分支前移或验证结果变化都会使原记录失效。若变化发生在上传期间，可能留下草稿，未成功完成且没有对应报告的运行不能用于验收。重新发起 `Run workflow` 获取新的运行号，候选不复用旧运行号重跑。
+候选和正式入口共用只读的 [compile.yml](../.github/workflows/compile.yml)。候选固定检出已检查的提交，草稿任务在独立运行器使用主分支代码复核。构建时 PR 关闭、提交变化、主分支前移或验证结果变化都会使原记录失效。若变化发生在上传期间，可能留下草稿，未成功完成且没有对应报告的运行不能用于验收。重新发起 `Run workflow` 获取新的运行号，候选不复用旧运行号重跑。
+
+### 原样发布候选
+
+1. 将实机记录与候选 Run ID、清单摘要和回退版本一同保存。验收通过并得到合并批准后，升级 PR 使用 **Create a merge commit**。确认第一父提交是原基准，第二父提交是候选，合并后的源码树与候选完全相同。这里不适用工具开发 PR 的 Squash 合并方式。
+2. 在合并提交仍为 `main` 顶端时，从 `main` 手动运行 [Publish Candidate](../.github/workflows/promote.yml)。填写原 **Build Candidate** 的 Run ID，首次保留两个复选框为空。核对 Summary 中的 PR、标签、Release ID、提交和清单摘要。此时只核验，读取私有草稿也需要具备写入权限。
+3. 得到本次正式发布批准后，使用相同 Run ID **新建**一次运行，同时勾选 `accepted` 和 `publish`。前者是操作者对实机验收的确认，工作流不能自动判断设备是否正常。后者授权公开原草稿。不要用 Re-run，也不要直接点击草稿页的发布按钮。
+4. 发布前重新核对两份 Artifact、版本、验证运行、合并关系、原草稿和附件。新版验收报告必须为 schema 2。只更新原 Release 的说明和发布状态，标签指向实际构建的候选提交，不重新编译或上传。独立内核不设置为 Latest。发布后复核附件及标签指向。
+
+主分支前移、报告过期、重跑验证、附件被替换、已有同名标签或同类更新版本已发布时，停止操作并保留旧正式版。不要修改报告绕过检查。发布过程中不要并行修改主分支、草稿或标签。若发布请求超时或发布后核验失败，先核对远端 Release ID、标签与附件，公开操作可能已经生效。不要自动重试或移动标签。设备异常时按已备份配置和上一份已核验固件恢复，代码回退走单独的回退 PR。
 
 ## 下载、编译和缓存
 
