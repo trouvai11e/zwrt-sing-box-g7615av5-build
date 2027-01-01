@@ -61,7 +61,7 @@ for name in "${files[@]}"; do check_asset "$name" <<<"$saved"; done
 gh api "$base/$id" --method PATCH -f body="$notes" -f tag_name="$tag" \
   -f target_commitish="$GITHUB_SHA" -F draft=true --silent
 if [[ -n ${CANDIDATE_PR:-} ]]; then
-  state | jq -ce '{id,html_url,tag_name}'
+  state | jq -ce '{id,html_url,tag_name,asset_ids:(.assets | map({key:.name,value:.id}) | from_entries)}'
 else
   state | jq -r .html_url
 fi

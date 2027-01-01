@@ -29,7 +29,9 @@ Prism 的动态直连集合按目的 IP 匹配。若命中规则或之前检查�
 
 测试升级 PR 时，从 `main` 手动运行 [Build Candidate](.github/workflows/candidate.yml)，填写 PR 编号并选择模式。只接受同仓库单独更新一项上游的版本清单。候选产物带有独立验收报告，草稿标题以 `[Candidate #编号]` 开头。请勿直接发布候选草稿。详见[候选验收与回退](docs/build.md#候选验收与回退)。
 
-在默认分支手动运行 Actions 中的 `G7615AV5`。推送与定时任务都不会启动固件或 sing-box 编译。面向 `main` 的 PR 运行只读的 `Project Validation`，检查构建工具、脚本和上游标签。每个成功的手动构建对应一份 Release 草稿，需仓库维护者审查后自行发布。Actions 的独立内核也可单独下载。
+候选通过实机验收并获准合并后，升级 PR 用 **Create a merge commit**。随后从 `main` 手动运行 [Publish Candidate](.github/workflows/promote.yml)，输入原构建 Run ID，默认只核验。另获正式发布批准后，同时确认验收和发布即可公开原草稿，保留已测试附件。详见[原样发布候选](docs/build.md#原样发布候选)。
+
+普通构建在默认分支手动运行 Actions 中的 `G7615AV5`。推送与定时任务都不会启动固件或 sing-box 编译。面向 `main` 的 PR 运行只读的 `Project Validation`，检查构建工具、脚本和上游标签。每个成功的手动构建对应一份 Release 草稿，需仓库维护者审查后自行发布。Actions 的独立内核也可单独下载。
 
 | 模式 | 附件 |
 | --- | --- |
@@ -47,7 +49,7 @@ Prism 的动态直连集合按目的 IP 匹配。若命中规则或之前检查�
 
 日期按创建草稿时的北京时间计算。标题中的 Build 采用该工作流的运行序号 `GITHUB_RUN_NUMBER`，两种模式共用序号。Tag 仍使用 Run ID。重跑同一次工作流沿用原 Tag，新触发一次会获得新 Tag。
 
-[中文发布说明](ci/release-notes.cjs) 从已验收的 `build-info.json` 读取组件版本，附上构建记录和源码链接。按同一模式的上一个正式版列出最近 12 条主线提交及完整比较链接。首次发布附提交历史，完整固件另含迁移、无线初始化、已知限制和微码许可说明。请核对附件和说明后再手动点击 **Publish release**。
+[中文发布说明](ci/release-notes.cjs) 从已验收的 `build-info.json` 读取组件版本，附上构建记录和源码链接。按同一模式的上一个正式版列出最近 12 条主线提交及完整比较链接。首次发布附提交历史，完整固件另含迁移、无线初始化、已知限制和微码许可说明。仅普通主分支构建可在核对附件和说明后手动点击 **Publish release**。
 
 LuCI 系统版本使用锁定 ZWRT 源码的真实修订号。构建会核对镜像中的版本文本。在线升级仍比较完整固件 Tag 的 Run ID。
 

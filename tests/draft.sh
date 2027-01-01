@@ -32,7 +32,7 @@ case "$1" in
     [[ "$*" == *"draft=true"* && "$*" == *"target_commitish=$GITHUB_SHA"* ]]
     [[ $5 == "tag_name=g7615av5-$MODE-$GITHUB_RUN_ID" && ${11} == name=* ]]
     jq -n --arg tag "${5#tag_name=}" --arg name "${11#name=}" --arg sha "$GITHUB_SHA" \
-      '{id:42,name:$name,tag_name:$tag,target_commitish:$sha,draft:true,assets:[],html_url:"local-draft"}' > "$db"
+      '{id:42,name:$name,tag_name:$tag,target_commitish:$sha,draft:true,prerelease:false,assets:[],html_url:"local-draft"}' > "$db"
     echo 42 ;;
   "$url/42")
     if [[ $# -eq 1 ]]; then cat "$db"; else
@@ -49,7 +49,7 @@ case "$1" in
     [[ $2 == POST && $5 == --input && $7 == "https://uploads.github.com/$url/42/assets?name=$6" ]]
     [[ $6 != "$FAIL_FILE" ]] || exit 25
     jq --arg name "$6" --arg hash "sha256:$(sha256sum "$6"|cut -d' ' -f1)" --argjson size "$(stat -c %s "$6")" \
-      '.assets += [{name:$name,digest:$hash,size:$size,state:"uploaded"}]' "$db" > "$db.new"
+      '.assets += [{id:(100 + (.assets|length)),name:$name,digest:$hash,size:$size,state:"uploaded"}]' "$db" > "$db.new"
     mv "$db.new" "$db" ;;
   *) exit 31 ;;
 esac
