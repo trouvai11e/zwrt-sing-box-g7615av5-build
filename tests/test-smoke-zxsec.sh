@@ -1,12 +1,13 @@
 #!/bin/sh
 set -eu
-work=$(mktemp -d)
+mkdir -p tmp
+work=$(mktemp -d "$PWD/tmp/version.XXXXXXXX")
 trap 'rm -f "$work/qemu-aarch64"; rmdir "$work"' EXIT
 cat >"$work/qemu-aarch64" <<'MOCK'
 #!/bin/sh
 case "$2" in
     version) printf 'sing-box version %s\nlinux/arm64\n' "$reported" ;;
-    api) echo 'API service client' ;;
+    api) exit 0 ;;
     check) exit 42 ;;
 esac
 MOCK

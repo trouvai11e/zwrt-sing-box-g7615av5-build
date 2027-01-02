@@ -262,13 +262,11 @@ mod tests {
         fs::write(
             &scanner,
             r#"#!/bin/bash
-if [[ $* == '-eo pid=,pgid=,stat=' ]]; then
-    touch scan-started
-    for _ in {1..100}; do
-        [[ ! -e release-scan ]] || break
-        sleep 0.03
-    done
-fi
+touch scan-started
+for _ in {1..100}; do
+    [[ ! -e release-scan ]] || break
+    sleep 0.03
+done
 exec /usr/bin/ps "$@"
 "#,
         )?;
@@ -293,13 +291,14 @@ exec /usr/bin/ps "$@"
         while !scan.exists() && Instant::now() < deadline {
             sleep(Duration::from_millis(10));
         }
+        let scanning = scan.exists();
         child.kill()?;
         child.wait()?;
         fs::write(dir.path().join("release-writer"), [])?;
         for line in events {
             line?;
         }
-        assert!(scan.exists(), "process scan did not start");
+        assert!(scanning, "process scan did not start before termination");
         assert!(
             !dir.path().join("leaked").exists(),
             "a descendant wrote while the process scan blocked cleanup"

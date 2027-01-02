@@ -435,10 +435,10 @@ index 0000000000000000000000000000000000000000..7f60ff47968d6fbf3a621f3850657a3b
 +}
 diff --git a/common/ktls/ktls_error_test.go b/common/ktls/ktls_error_test.go
 new file mode 100644
-index 0000000000000000000000000000000000000000..896ba9d734134d42ce95a78f5a9c3689eb0202e1
+index 0000000000000000000000000000000000000000..9f97799a9283217578d0c996e0a5067eef242a57
 --- /dev/null
 +++ b/common/ktls/ktls_error_test.go
-@@ -0,0 +1,33 @@
+@@ -0,0 +1,34 @@
 +// SPDX-License-Identifier: MIT
 +package ktls
 +
@@ -454,7 +454,7 @@ index 0000000000000000000000000000000000000000..896ba9d734134d42ce95a78f5a9c3689
 +		t.Fatalf("expected WrapFallback(nil) == nil")
 +	}
 +	wrapped := WrapFallback(os.ErrInvalid)
-+	if !IsFallbackError(wrapped) {
++	if !IsFallbackError(wrapped) || !errors.Is(wrapped, ErrFallback) {
 +		t.Fatalf("expected IsFallbackError(wrapped) == true")
 +	}
 +	if !errors.Is(wrapped, os.ErrInvalid) {
@@ -467,7 +467,8 @@ index 0000000000000000000000000000000000000000..896ba9d734134d42ce95a78f5a9c3689
 +		!IsSupportedTLS13AESGCMSuite(tls.VersionTLS13, tls.TLS_AES_256_GCM_SHA384) {
 +		t.Fatalf("TLS 1.3 AES-GCM suites must be supported")
 +	}
-+	if IsSupportedTLS13AESGCMSuite(tls.VersionTLS13, tls.TLS_CHACHA20_POLY1305_SHA256) ||
++	if IsSupportedTLS13AESGCMSuite(tls.VersionTLS12, tls.TLS_AES_128_GCM_SHA256) ||
++		IsSupportedTLS13AESGCMSuite(tls.VersionTLS13, tls.TLS_CHACHA20_POLY1305_SHA256) ||
 +		IsSupportedTLS13AESGCMSuite(tls.VersionTLS12, tls.TLS_ECDHE_ECDSA_WITH_AES_128_GCM_SHA256) {
 +		t.Fatalf("ChaCha20 and TLS 1.2 must not match PD0 kTLS gate")
 +	}
@@ -1084,10 +1085,10 @@ index dd564f534872d434037d7295a3df8c3871883169..5e801725e7755f410a28122c2ba3707a
  func (w *KTlSServerConfig) Clone() Config {
 diff --git a/common/tls/ktls_fallback_test.go b/common/tls/ktls_fallback_test.go
 new file mode 100644
-index 0000000000000000000000000000000000000000..3e17fca700bfc2affdbf4290c4187adb43b309b4
+index 0000000000000000000000000000000000000000..ac5e75ef08691393114f22c9dd7e39cabf02f406
 --- /dev/null
 +++ b/common/tls/ktls_fallback_test.go
-@@ -0,0 +1,237 @@
+@@ -0,0 +1,223 @@
 +// SPDX-License-Identifier: MIT
 +package tls
 +
@@ -1146,15 +1147,6 @@ index 0000000000000000000000000000000000000000..3e17fca700bfc2affdbf4290c4187adb
 +}
 +
 +func TestKTLSClientHandshakeLosslessFallbackMatrix(t *testing.T) {
-+	if !ktls.IsSupportedTLS13AESGCMSuite(stdtls.VersionTLS13, stdtls.TLS_AES_128_GCM_SHA256) ||
-+		!ktls.IsSupportedTLS13AESGCMSuite(stdtls.VersionTLS13, stdtls.TLS_AES_256_GCM_SHA384) {
-+		t.Fatalf("expected TLS 1.3 AES-128/256-GCM to be recognized as PD0 kTLS eligible")
-+	}
-+	if ktls.IsSupportedTLS13AESGCMSuite(stdtls.VersionTLS13, stdtls.TLS_CHACHA20_POLY1305_SHA256) ||
-+		ktls.IsSupportedTLS13AESGCMSuite(stdtls.VersionTLS12, stdtls.TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256) {
-+		t.Fatalf("expected ChaCha20-Poly1305 and TLS 1.2 to trigger lossless fallback")
-+	}
-+
 +	cert, err := GenerateKeyPair(nil, nil, time.Now, "localhost")
 +	if err != nil {
 +		t.Fatalf("GenerateKeyPair: %v", err)
@@ -1175,7 +1167,7 @@ index 0000000000000000000000000000000000000000..3e17fca700bfc2affdbf4290c4187adb
 +			},
 +		},
 +		{
-+			name: "TLS13_AES_128_GCM_NonSyscallPipe_LosslessFallback",
++			name: "TLS13_AES_GCM_NonSyscallPipe_LosslessFallback",
 +			serverCfg: &stdtls.Config{
 +				Certificates: []stdtls.Certificate{*cert},
 +				MinVersion:   stdtls.VersionTLS13,
@@ -1232,6 +1224,11 @@ index 0000000000000000000000000000000000000000..3e17fca700bfc2affdbf4290c4187adb
 +				t.Fatalf("ClientHandshake must fall back without closing connection, got error: %v", err)
 +			}
 +
++			state := cConn.ConnectionState()
++			if state.Version != tc.serverCfg.MinVersion || (state.Version == stdtls.VersionTLS13 && !ktls.IsSupportedTLS13AESGCMSuite(state.Version, state.CipherSuite)) {
++				cPipe.Close()
++				t.Fatalf("unexpected negotiated TLS version %#x suite %#x", state.Version, state.CipherSuite)
++			}
 +			if readKTLSFallbackCounter(t) != beforeFB+1 {
 +				_ = cPipe.Close()
 +				t.Fatalf("expected ktls_fallback_pd1 incremented by 1, before=%d now=%d", beforeFB, readKTLSFallbackCounter(t))
@@ -1259,7 +1256,6 @@ index 0000000000000000000000000000000000000000..3e17fca700bfc2affdbf4290c4187adb
 +		})
 +	}
 +
-+	// Explicit TLS 1.3 ChaCha20-Poly1305 lossless fallback assertion (T-02).
 +	t.Run("TLS13_ChaCha20Poly1305_NeverClosesConn", func(t *testing.T) {
 +		beforeFB := readKTLSFallbackCounter(t)
 +		p1, p2 := net.Pipe()
@@ -1281,48 +1277,39 @@ index 0000000000000000000000000000000000000000..3e17fca700bfc2affdbf4290c4187adb
 +}
 +
 +func TestKTLSHardBlockedOnVisionAndFragment(t *testing.T) {
-+	nopLogger := log.NewNOPFactory().Logger()
-+
-+	// 1. VLESS xtls-rprx-vision (DisallowKTLS=true) must strip KernelTx/KernelRx even if explicitly set (T-03).
-+	visionCfg, err := NewClientWithOptions(ClientOptions{
-+		Context:        context.Background(),
-+		Logger:         nopLogger,
-+		ServerAddress:  "localhost",
-+		DisallowKTLS:   true,
-+		KTLSCompatible: false,
-+		Options: option.OutboundTLSOptions{
-+			Enabled:    true,
-+			ServerName: "localhost",
-+			KernelTx:   true,
-+			KernelRx:   true,
-+		},
-+	})
-+	if err != nil {
-+		t.Fatalf("Vision NewClientWithOptions returned error: %v", err)
-+	}
-+	if _, isKTLS := visionCfg.(*KTLSClientConfig); isKTLS {
-+		t.Fatalf("DisallowKTLS (Vision) must NEVER wrap config in *KTLSClientConfig")
-+	}
-+
-+	// 2. Fragment / RecordFragment must strip KernelTx/KernelRx (T-03).
-+	fragCfg, err := NewClientWithOptions(ClientOptions{
-+		Context:        context.Background(),
-+		Logger:         nopLogger,
-+		ServerAddress:  "localhost",
-+		KTLSCompatible: true,
-+		Options: option.OutboundTLSOptions{
-+			Enabled:        true,
-+			ServerName:     "localhost",
-+			Fragment:       true,
-+			RecordFragment: true,
-+			KernelTx:       true,
-+		},
-+	})
-+	if err != nil {
-+		t.Fatalf("Fragment NewClientWithOptions returned error: %v", err)
-+	}
-+	if _, isKTLS := fragCfg.(*KTLSClientConfig); isKTLS {
-+		t.Fatalf("Fragment/RecordFragment must NEVER wrap config in *KTLSClientConfig")
++	for _, tc := range []struct {
++		name                                         string
++		disallow, fragment, recordFragment, wantKTLS bool
++	}{
++		{name: "bare TCP", wantKTLS: true},
++		{name: "Vision", disallow: true},
++		{name: "fragment", fragment: true},
++		{name: "record fragment", recordFragment: true},
++		{name: "both fragments", fragment: true, recordFragment: true},
++	} {
++		t.Run(tc.name, func(t *testing.T) {
++			cfg, err := NewClientWithOptions(ClientOptions{
++				Context:        t.Context(),
++				Logger:         log.NewNOPFactory().Logger(),
++				ServerAddress:  "localhost",
++				KTLSCompatible: true,
++				DisallowKTLS:   tc.disallow,
++				Options: option.OutboundTLSOptions{
++					Enabled:        true,
++					ServerName:     "localhost",
++					KernelTx:       true,
++					KernelRx:       true,
++					Fragment:       tc.fragment,
++					RecordFragment: tc.recordFragment,
++				},
++			})
++			if err != nil || cfg == nil {
++				t.Fatalf("client config %T, err=%v", cfg, err)
++			}
++			if _, enabled := cfg.(*KTLSClientConfig); enabled != tc.wantKTLS {
++				t.Fatalf("kTLS enabled=%v, want %v", enabled, tc.wantKTLS)
++			}
++		})
 +	}
 +}
 diff --git a/common/tls/reality_client.go b/common/tls/reality_client.go
@@ -4706,10 +4693,10 @@ index 0000000000000000000000000000000000000000..71ae7ab709abd26d94d519b9dd550352
 +}
 diff --git a/common/zxsec/zxsec_backend_test.go b/common/zxsec/zxsec_backend_test.go
 new file mode 100644
-index 0000000000000000000000000000000000000000..73334561e91d34ff577ab26ad5427951f2be6108
+index 0000000000000000000000000000000000000000..5969c6c0373afaf495d5a622cf1b26d0671794dc
 --- /dev/null
 +++ b/common/zxsec/zxsec_backend_test.go
-@@ -0,0 +1,469 @@
+@@ -0,0 +1,474 @@
 +// SPDX-License-Identifier: MIT
 +package zxsec
 +
@@ -4720,6 +4707,7 @@ index 0000000000000000000000000000000000000000..73334561e91d34ff577ab26ad5427951
 +	"crypto/hmac"
 +	"crypto/sha256"
 +	"hash"
++	"io"
 +	"net"
 +	"sync/atomic"
 +	"syscall"
@@ -4956,8 +4944,10 @@ index 0000000000000000000000000000000000000000..73334561e91d34ff577ab26ad5427951
 +		t.Fatalf("FastNewHMACSHA256: %v", err)
 +	}
 +	_, _ = hm.Write(msg)
-+	if len(hm.Sum(nil)) != 32 {
-+		t.Fatalf("unexpected HMAC digest size")
++	ref := hmac.New(sha256.New, key16)
++	ref.Write(msg)
++	if !hmac.Equal(hm.Sum(nil), ref.Sum(nil)) {
++		t.Fatal("HMAC mismatch")
 +	}
 +
 +	st := currentZXSecStats()
@@ -4971,6 +4961,9 @@ index 0000000000000000000000000000000000000000..73334561e91d34ff577ab26ad5427951
 +		t.Fatalf("ENOSPC fallback NewAESGCM failed: %v", err)
 +	}
 +	swCT := swAEAD.Seal(nil, nonce12, msg, nil)
++	if want := aead.Seal(nil, nonce12, msg, nil); !bytes.Equal(swCT, want) {
++		t.Fatal("software and hardware GCM results differ")
++	}
 +	swPT, err := swAEAD.Open(nil, nonce12, swCT, nil)
 +	if err != nil || !bytes.Equal(swPT, msg) {
 +		t.Fatalf("ENOSPC software fallback roundtrip failed: %v", err)
@@ -5036,18 +5029,14 @@ index 0000000000000000000000000000000000000000..73334561e91d34ff577ab26ad5427951
 +	if _, err := wrapped.Write([]byte("vmess-tx")); err != nil {
 +		t.Fatalf("vmess write: %v", err)
 +	}
-+	rb := make([]byte, 16)
-+	if _, err := wrapped.Read(rb); err != nil {
-+		t.Fatalf("vmess read: %v", err)
++	if be.active.Load() != 1 || txHolder.cipher == txGCM || rxHolder.cipher != rxGCM {
++		t.Fatal("first write must upgrade only the writer")
 +	}
-+
-+	if _, ok := txHolder.cipher.(*trackedZXSecAEAD); !ok {
-+		t.Fatalf("expected VMess writer cipher upgraded to *trackedZXSecAEAD, got %T", txHolder.cipher)
++	rb := make([]byte, len("vmess-tx"))
++	if _, err := io.ReadFull(wrapped, rb); err != nil || string(rb) != "vmess-tx" {
++		t.Fatalf("VMess echo=%q, err=%v", rb, err)
 +	}
-+	if _, ok := rxHolder.cipher.(*trackedZXSecAEAD); !ok {
-+		t.Fatalf("expected VMess reader cipher upgraded to *trackedZXSecAEAD, got %T", rxHolder.cipher)
-+	}
-+	if currentZXSecStats().ActiveSessions != 2 {
++	if rxHolder.cipher == rxGCM || be.active.Load() != 2 || currentZXSecStats().ActiveSessions != 2 {
 +		t.Fatalf("expected 2 active VMess sessions, got %d", currentZXSecStats().ActiveSessions)
 +	}
 +
@@ -5058,6 +5047,7 @@ index 0000000000000000000000000000000000000000..73334561e91d34ff577ab26ad5427951
 +}
 +
 +func TestZXSecEnvDisablement(t *testing.T) {
++	t.Cleanup(func() { initZXSecWithOpener(nil) })
 +	for _, envKey := range []string{"SINGBOX_NO_HW_SEC", "PRISM_NO_HW_SEC", "MIHOMO_NO_HW_SEC"} {
 +		t.Run(envKey, func(t *testing.T) {
 +			t.Setenv("SINGBOX_NO_HW_SEC", "")
@@ -5065,11 +5055,11 @@ index 0000000000000000000000000000000000000000..73334561e91d34ff577ab26ad5427951
 +			t.Setenv("MIHOMO_NO_HW_SEC", "")
 +			t.Setenv(envKey, "1")
 +
-+			be := newMockZXSecBackend()
 +			initZXSecWithOpener(func() (zxsecBackend, error) {
-+				return be, nil
++				t.Fatal("disabled hardware backend was opened")
++				return nil, nil
 +			})
-+			if !zx279133sec.DisabledByEnv() {
++			if !zx279133sec.DisabledByEnv() || zx279133sec.HardwareAESPreferred() {
 +				t.Fatalf("%s=1 did not report DisabledByEnv()", envKey)
 +			}
 +			snap, ok := zx279133sec.GetTelemetrySnapshot().(zxsecFullTelemetry)
@@ -5100,15 +5090,18 @@ index 0000000000000000000000000000000000000000..73334561e91d34ff577ab26ad5427951
 +		wantSetGC bool
 +		wantGC    int
 +		wantSetM  bool
-+		wantMiB   int64
++		wantBytes int64
 +	}{
-+		{"128M-router", 120 * 1024, false, false, "", "", "", true, 40, true, 24},
-+		{"256M-F7005MV3", 242 * 1024, false, false, "", "", "", true, 50, true, 36},
-+		{"512M-G7615V2", 496 * 1024, false, false, "", "", "", true, 50, true, 56},
-+		{"1G-G7715V5", 990 * 1024, false, false, "", "", "", true, 65, true, 96},
++		{"128M-router", 120 * 1024, false, false, "", "", "", true, 40, true, memLimit128Bytes},
++		{"256M-F7005MV3", 242 * 1024, false, false, "", "", "", true, 50, true, memLimit256Bytes},
++		{"512M-G7615V2", 496 * 1024, false, false, "", "", "", true, 50, true, memLimit512Bytes},
++		{"1G-G7715V5", 990 * 1024, false, false, "", "", "", true, 65, true, memLimit1GBytes},
 +		{"4G-desktop-noop", 4096 * 1024, false, false, "", "", "", false, 0, false, 0},
 +		{"respect-env-gomemlimit", 242 * 1024, false, false, "", "40MiB", "", true, 50, false, 0},
-+		{"respect-config-gc", 496 * 1024, true, false, "", "", "", false, 0, true, 56},
++		{"respect-config-gc", 496 * 1024, true, false, "", "", "", false, 0, true, memLimit512Bytes},
++		{"respect-env-gogc", memClass128ThresholdKiB, false, false, "off", "", "", false, 0, true, memLimit128Bytes},
++		{"respect-config-limit", memClass128ThresholdKiB + 1, false, true, "", "", "", true, 50, false, 0},
++		{"unknown-memory", 0, false, false, "", "", "", false, 0, false, 0},
 +		{"disabled-by-env", 242 * 1024, false, false, "", "", "1", false, 0, false, 0},
 +	}
 +
@@ -5118,9 +5111,8 @@ index 0000000000000000000000000000000000000000..73334561e91d34ff577ab26ad5427951
 +			if d.SetGC != tc.wantSetGC || d.GCPercent != tc.wantGC {
 +				t.Fatalf("GC mismatch: got (%v, %d), want (%v, %d)", d.SetGC, d.GCPercent, tc.wantSetGC, tc.wantGC)
 +			}
-+			gotMiB := d.MemLimitBytes / (1024 * 1024)
-+			if d.SetMemLimit != tc.wantSetM || gotMiB != tc.wantMiB {
-+				t.Fatalf("MemLimit mismatch: got (%v, %dMiB), want (%v, %dMiB)", d.SetMemLimit, gotMiB, tc.wantSetM, tc.wantMiB)
++			if d.SetMemLimit != tc.wantSetM || d.MemLimitBytes != tc.wantBytes {
++				t.Fatalf("memory limit = (%v,%d), want (%v,%d)", d.SetMemLimit, d.MemLimitBytes, tc.wantSetM, tc.wantBytes)
 +			}
 +		})
 +	}
@@ -5137,7 +5129,7 @@ index 0000000000000000000000000000000000000000..73334561e91d34ff577ab26ad5427951
 +
 +	c1, c2 := net.Pipe()
 +	defer c2.Close()
-+	// Start with writer == nil (simulating early wrapper before handshake write)
++
 +	vmessRaw := &fakeVMessStreamConn{
 +		Conn:   c1,
 +		writer: nil,
@@ -5153,25 +5145,25 @@ index 0000000000000000000000000000000000000000..73334561e91d34ff577ab26ad5427951
 +		}
 +	}()
 +
-+	// 1. Empty write & pre-handshake write while writer is still nil must NOT permanently latch txChecked
-+	if _, err := wrapped.Write(nil); err != nil {
-+		t.Fatalf("empty write: %v", err)
++	for range 8 {
++		if n, err := wrapped.Write(nil); err != nil || n != 0 {
++			t.Fatalf("empty write: %d, %v", n, err)
++		}
 +	}
 +	if _, err := wrapped.Write([]byte("pre")); err != nil {
 +		t.Fatalf("pre write: %v", err)
 +	}
 +
-+	// 2. Now sing-vmess initializes writer AEAD on real payload
++	if be.active.Load() != 0 {
++		t.Fatal("hardware allocated before writer became available")
++	}
 +	txHolder := &fakeVMessCipherHolder{cipher: txGCM}
 +	vmessRaw.writer = txHolder
 +	if _, err := wrapped.Write([]byte("post-handshake-payload")); err != nil {
 +		t.Fatalf("post write: %v", err)
 +	}
 +
-+	if _, ok := txHolder.cipher.(*trackedZXSecAEAD); !ok {
-+		t.Fatalf("BUG-R1-03 regression: delayed VMess writer failed to upgrade, got %T", txHolder.cipher)
-+	}
-+	if currentZXSecStats().ActiveSessions != 1 {
++	if txHolder.cipher == txGCM || be.active.Load() != 1 || currentZXSecStats().ActiveSessions != 1 {
 +		t.Fatalf("expected 1 active session, got %d", currentZXSecStats().ActiveSessions)
 +	}
 +	_ = wrapped.Close()
@@ -5370,10 +5362,10 @@ index 0000000000000000000000000000000000000000..ee59b968ead48a52ea4244b2d5596c59
 +}
 diff --git a/common/zxsec/zxsec_method_test.go b/common/zxsec/zxsec_method_test.go
 new file mode 100644
-index 0000000000000000000000000000000000000000..bd84f96ed171c7c78e2d000ab8287d644223e4f3
+index 0000000000000000000000000000000000000000..b5c376cdd5a4aa6cead2f01010c924a2865a2c1b
 --- /dev/null
 +++ b/common/zxsec/zxsec_method_test.go
-@@ -0,0 +1,89 @@
+@@ -0,0 +1,62 @@
 +// SPDX-License-Identifier: MIT
 +package zxsec
 +
@@ -5399,68 +5391,41 @@ index 0000000000000000000000000000000000000000..bd84f96ed171c7c78e2d000ab8287d64
 +	dest := M.SocksaddrFrom(netip.MustParseAddr("127.0.0.1"), 8443)
 +	payload := []byte("zxsec-aead-stream-verify")
 +
-+	// 1. Classic AEAD: aes-128-gcm
-+	k1 := "zxsec-unit-secret"
-+	raw1, err := ss.CreateMethod(t.Context(), "aes-128-gcm", ss.MethodOptions{
-+		Password: k1,
-+	})
-+	if err != nil {
-+		t.Fatalf("CreateMethod aes-128-gcm: %v", err)
-+	}
-+	wrapped1 := zx279133sec.WrapSSMethod("aes-128-gcm", k1, time.Now, raw1)
-+	if _, ok := wrapped1.(*zxsecSSMethod); !ok {
-+		t.Fatalf("expected *zxsecSSMethod, got %T", wrapped1)
-+	}
-+	c1, s1 := net.Pipe()
-+	conn1 := wrapped1.DialEarlyConn(c1, dest)
-+	done1 := make(chan struct{})
-+	go func() {
-+		defer close(done1)
-+		_, _ = io.Copy(io.Discard, s1)
-+	}()
-+	if _, err := conn1.Write(payload); err != nil {
-+		t.Fatalf("conn1 write: %v", err)
-+	}
-+	if currentZXSecStats().ActiveSessions == 0 || currentZXSecStats().AllocAESGCM == 0 {
-+		t.Fatalf("expected hardware AEAD allocation for aes-128-gcm, got %+v", currentZXSecStats())
-+	}
-+	_ = conn1.Close()
-+	_ = s1.Close()
-+	<-done1
-+	if currentZXSecStats().ActiveSessions != 0 || be.active.Load() != 0 {
-+		t.Fatalf("aes-128-gcm session leak: active=%d backend=%d", currentZXSecStats().ActiveSessions, be.active.Load())
-+	}
-+
-+	// 2. 2022-blake3-aes-128-gcm
-+	k2 := base64.StdEncoding.EncodeToString(bytes.Repeat([]byte{0x33}, 16))
-+	raw2, err := ss.CreateMethod(t.Context(), "2022-blake3-aes-128-gcm", ss.MethodOptions{
-+		Password: k2,
-+	})
-+	if err != nil {
-+		t.Fatalf("CreateMethod 2022-blake3-aes-128-gcm: %v", err)
-+	}
-+	wrapped2 := zx279133sec.WrapSSMethod("2022-blake3-aes-128-gcm", k2, time.Now, raw2)
-+	if _, ok := wrapped2.(*zxsecSSMethod); !ok {
-+		t.Fatalf("expected *zxsecSSMethod for 2022, got %T", wrapped2)
-+	}
-+	c2, s2 := net.Pipe()
-+	conn2 := wrapped2.DialEarlyConn(c2, dest)
-+	done2 := make(chan struct{})
-+	go func() {
-+		defer close(done2)
-+		_, _ = io.Copy(io.Discard, s2)
-+	}()
-+	if _, err := conn2.Write(payload); err != nil {
-+		t.Fatalf("conn2 write: %v", err)
-+	}
-+	if currentZXSecStats().ActiveSessions == 0 {
-+		t.Fatalf("expected hardware AEAD allocation for 2022-blake3-aes-128-gcm")
-+	}
-+	_ = conn2.Close()
-+	_ = s2.Close()
-+	<-done2
-+	if currentZXSecStats().ActiveSessions != 0 || be.active.Load() != 0 {
-+		t.Fatalf("2022-blake3-aes-128-gcm session leak: active=%d backend=%d", currentZXSecStats().ActiveSessions, be.active.Load())
++	for _, tc := range []struct{ name, key string }{
++		{"aes-128-gcm", "zxsec-unit-secret"},
++		{"2022-blake3-aes-128-gcm", base64.StdEncoding.EncodeToString(bytes.Repeat([]byte{0x33}, 16))},
++	} {
++		t.Run(tc.name, func(t *testing.T) {
++			raw, err := ss.CreateMethod(t.Context(), tc.name, ss.MethodOptions{Password: tc.key})
++			if err != nil {
++				t.Fatal(err)
++			}
++			wrapped := zx279133sec.WrapSSMethod(tc.name, tc.key, time.Now, raw)
++			before := currentZXSecStats().AllocAESGCM
++			c, s := net.Pipe()
++			defer s.Close()
++			conn := wrapped.DialEarlyConn(c, dest)
++			done := make(chan int64, 1)
++			go func() {
++				n, _ := io.Copy(io.Discard, s)
++				done <- n
++			}()
++			if n, err := conn.Write(payload); err != nil || n != len(payload) {
++				t.Fatalf("write = %d, %v", n, err)
++			}
++			if st := currentZXSecStats(); st.ActiveSessions == 0 || st.AllocAESGCM <= before || be.active.Load() == 0 {
++				t.Fatalf("missing hardware AEAD allocation: %+v", st)
++			}
++			if err := conn.Close(); err != nil {
++				t.Fatal(err)
++			}
++			if n := <-done; n <= int64(len(payload)) {
++				t.Fatalf("framed stream only contains %d bytes", n)
++			}
++			if currentZXSecStats().ActiveSessions != 0 || be.active.Load() != 0 {
++				t.Fatalf("session leak: active=%d backend=%d", currentZXSecStats().ActiveSessions, be.active.Load())
++			}
++		})
 +	}
 +}
 diff --git a/common/zxsec/zxsec_reflect_test.go b/common/zxsec/zxsec_reflect_test.go
@@ -5485,10 +5450,10 @@ index 0000000000000000000000000000000000000000..9bb0cd76d34028691e3797234a60b72a
 +}
 diff --git a/common/zxsec/zxsec_tls_test.go b/common/zxsec/zxsec_tls_test.go
 new file mode 100644
-index 0000000000000000000000000000000000000000..ecc14b2c4c6bd0e28c1552ddbf84a1b0b387d9d6
+index 0000000000000000000000000000000000000000..57d72c7f4c3eed6b2554acc6a1725e9205237ff1
 --- /dev/null
 +++ b/common/zxsec/zxsec_tls_test.go
-@@ -0,0 +1,322 @@
+@@ -0,0 +1,324 @@
 +// SPDX-License-Identifier: MIT
 +package zxsec
 +
@@ -5504,6 +5469,7 @@ index 0000000000000000000000000000000000000000..ecc14b2c4c6bd0e28c1552ddbf84a1b0
 +	"math/big"
 +	"net"
 +	"reflect"
++	"slices"
 +	"sync/atomic"
 +	"testing"
 +	"time"
@@ -5667,11 +5633,15 @@ index 0000000000000000000000000000000000000000..ecc14b2c4c6bd0e28c1552ddbf84a1b0
 +	roots := testCertPool(t, cert)
 +
 +	suites := PreferredTLS12CipherSuites()
-+	if len(suites) == 0 || suites[0] != gotls.TLS_ECDHE_ECDSA_WITH_AES_128_GCM_SHA256 {
-+		t.Fatalf("PreferredTLS12CipherSuites did not prioritize AES-128-GCM first")
++	for _, pair := range [][2]uint16{
++		{gotls.TLS_ECDHE_ECDSA_WITH_AES_128_GCM_SHA256, gotls.TLS_ECDHE_ECDSA_WITH_CHACHA20_POLY1305_SHA256},
++		{gotls.TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256, gotls.TLS_ECDHE_RSA_WITH_CHACHA20_POLY1305_SHA256},
++	} {
++		if i := slices.Index(suites, pair[0]); i < 0 || i >= slices.Index(suites, pair[1]) {
++			t.Fatalf("expected AES-GCM before ChaCha20 for %x", pair)
++		}
 +	}
 +
-+	// httptest.NewTLSServer generates an RSA certificate, so test RSA GCM & RSA CBC suites
 +	runTLS12Case := func(suite uint16, expectCBC bool) {
 +		cRaw, sRaw := net.Pipe()
 +		sTLS := gotls.Server(sRaw, &gotls.Config{
@@ -5791,9 +5761,6 @@ index 0000000000000000000000000000000000000000..ecc14b2c4c6bd0e28c1552ddbf84a1b0
 +	*(*bool)(unsafe.Add(unsafe.Pointer(vc), visionDirectRdOff)) = true
 +
 +	wrapped := WrapVisionConn(vc, cTLS)
-+	if _, ok := wrapped.(*zxsecVisionConn); !ok {
-+		t.Fatalf("WrapVisionConn did not wrap *vless.VisionConn")
-+	}
 +
 +	if _, err := wrapped.Write([]byte("raw-splice")); err != nil {
 +		t.Fatalf("wrapped VisionConn Write: %v", err)
@@ -5802,9 +5769,9 @@ index 0000000000000000000000000000000000000000..ecc14b2c4c6bd0e28c1552ddbf84a1b0
 +		t.Fatalf("unexpected state after Vision Write TX release: sessions=%d tls=%+v", currentZXSecStats().ActiveSessions, currentZXSecTLSStats())
 +	}
 +
-+	rbuf := make([]byte, 16)
-+	if _, err := wrapped.Read(rbuf); err != nil {
-+		t.Fatalf("wrapped VisionConn Read: %v", err)
++	rbuf := make([]byte, len("raw-splice"))
++	if _, err := io.ReadFull(wrapped, rbuf); err != nil || string(rbuf) != "raw-splice" {
++		t.Fatalf("wrapped VisionConn Read: %q, %v", rbuf, err)
 +	}
 +	_ = d1.Close()
 +	if currentZXSecStats().ActiveSessions != 0 || be.active.Load() != 0 || currentZXSecTLSStats().VisionDirectRXReleases != 1 {
@@ -5944,10 +5911,10 @@ index c12c6c53d884944a494a19dc420918e328903be1..90a4aef56a79bbdef47fc50b429a12ae
 +}
 diff --git a/experimental/clashapi/zxsec_test.go b/experimental/clashapi/zxsec_test.go
 new file mode 100644
-index 0000000000000000000000000000000000000000..2d138357670603594ff382b54c5af61705c6b723
+index 0000000000000000000000000000000000000000..d82494ae2511a2fe289aeae96454a042e29e2783
 --- /dev/null
 +++ b/experimental/clashapi/zxsec_test.go
-@@ -0,0 +1,117 @@
+@@ -0,0 +1,125 @@
 +// SPDX-License-Identifier: MIT
 +package clashapi
 +
@@ -5956,32 +5923,38 @@ index 0000000000000000000000000000000000000000..2d138357670603594ff382b54c5af617
 +	"net"
 +	"net/http"
 +	"net/http/httptest"
-+	"sync/atomic"
 +	"testing"
 +
-+	_ "github.com/sagernet/sing-box/common/zxsec"
-+
-+	"github.com/go-chi/chi/v5"
++	"github.com/sagernet/sing-box/common/trafficcontrol"
++	"github.com/sagernet/sing-box/common/urltest"
++	"github.com/sagernet/sing-box/common/zxsec"
++	"github.com/sagernet/sing-box/experimental/clashmode"
++	"github.com/sagernet/sing-box/log"
++	"github.com/sagernet/sing-box/option"
++	"github.com/sagernet/sing/service"
 +
 +	"zte/zx279133sec"
 +)
 +
 +func TestClashAPIZXSecEndpoints(t *testing.T) {
-+	r := chi.NewRouter()
-+	r.Group(func(ar chi.Router) {
-+		ar.Use(authentication("test-zxsec-token"))
-+		ar.Get("/zxsec", getZXSecTelemetry)
-+		ar.Post("/zxsec/reset", resetZXSecTelemetry)
-+	})
-+
-+	reqUnauth := httptest.NewRequest(http.MethodGet, "/zxsec", nil)
-+	recUnauth := httptest.NewRecorder()
-+	r.ServeHTTP(recUnauth, reqUnauth)
-+	if recUnauth.Code != http.StatusUnauthorized {
-+		t.Fatalf("expected 401 without token, got %d", recUnauth.Code)
++	ctx := service.ContextWithPtr(t.Context(), new(trafficcontrol.Manager))
++	ctx = service.ContextWithPtr(ctx, new(urltest.HistoryStorage))
++	ctx = service.ContextWithPtr(ctx, new(clashmode.Manager))
++	srv, err := NewServer(ctx, log.NewNOPFactory(), option.ClashAPIOptions{Secret: "test-zxsec-token"})
++	if err != nil {
++		t.Fatal(err)
 +	}
-+
++	r := srv.(*Server).httpServer.Handler
 +	zx279133sec.ResetAllTelemetry()
++	t.Cleanup(zx279133sec.ResetAllTelemetry)
++	zxsec.RecordKTLSFallback()
++	for _, tc := range []struct{ method, path string }{{"GET", "/zxsec"}, {"POST", "/zxsec/reset"}} {
++		rec := httptest.NewRecorder()
++		r.ServeHTTP(rec, httptest.NewRequest(tc.method, tc.path, nil))
++		if rec.Code != http.StatusUnauthorized {
++			t.Fatalf("unauthorized %s %s: got %d", tc.method, tc.path, rec.Code)
++		}
++	}
 +	t.Setenv(zx279133sec.EnvPrismSQMTunnelQoS, "1")
 +	sock, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
 +	if err != nil {
@@ -6035,17 +6008,9 @@ index 0000000000000000000000000000000000000000..2d138357670603594ff382b54c5af617
 +		}
 +	}
 +
-+	var resetCalls atomic.Int32
-+	origReset := zx279133sec.ResetTelemetryHook
-+	zx279133sec.ResetTelemetryHook = func() {
-+		resetCalls.Add(1)
-+		if origReset != nil {
-+			origReset()
-+		}
++	if got := tlsSection["ktls_fallback_pd1"]; got != float64(1) {
++		t.Fatalf("fallback count after unauthorized reset = %v", got)
 +	}
-+	t.Cleanup(func() {
-+		zx279133sec.ResetTelemetryHook = origReset
-+	})
 +
 +	reqReset := httptest.NewRequest(http.MethodPost, "/zxsec/reset", nil)
 +	reqReset.Header.Set("Authorization", "Bearer test-zxsec-token")
@@ -6054,15 +6019,25 @@ index 0000000000000000000000000000000000000000..2d138357670603594ff382b54c5af617
 +	if recReset.Code != http.StatusOK {
 +		t.Fatalf("expected 200 on POST /zxsec/reset, got %d", recReset.Code)
 +	}
-+	if resetCalls.Load() != 1 {
-+		t.Fatalf("expected ResetTelemetryHook called once, got %d", resetCalls.Load())
-+	}
 +	var resetPayload map[string]any
 +	if err := json.Unmarshal(recReset.Body.Bytes(), &resetPayload); err != nil {
 +		t.Fatalf("unmarshal /zxsec/reset JSON: %v", err)
 +	}
 +	if got := resetPayload["sqm_tunnel_qos_stamped"]; got != float64(0) {
 +		t.Fatalf("POST /zxsec/reset: expected sqm_tunnel_qos_stamped = 0, got %v", got)
++	}
++	recGet = httptest.NewRecorder()
++	r.ServeHTTP(recGet, reqGet)
++	if recGet.Code != http.StatusOK {
++		t.Fatalf("GET after reset: %d", recGet.Code)
++	}
++	var after map[string]any
++	if err := json.Unmarshal(recGet.Body.Bytes(), &after); err != nil {
++		t.Fatal(err)
++	}
++	tlsAfter, ok := after["tls"].(map[string]any)
++	if !ok || tlsAfter["ktls_fallback_pd1"] != float64(0) || after["sqm_tunnel_qos_stamped"] != float64(0) {
++		t.Fatalf("GET after reset: %v", after)
 +	}
 +}
 diff --git a/go.mod b/go.mod
@@ -6475,10 +6450,10 @@ index f1048676b7393fc00eb87a8bcc903367828e9e54..b6b771063f51f980d3882f5d161bd8c3
  		return packetaddr.NewConn(h.client.DialEarlyPacketConn(conn, M.Socksaddr{Fqdn: packetaddr.SeqPacketMagicAddress}), destination), nil
 diff --git a/protocol/vmess/outbound_splice_test.go b/protocol/vmess/outbound_splice_test.go
 new file mode 100644
-index 0000000000000000000000000000000000000000..4f5c6aedb7283bf7e655d729cb2656c4e626538c
+index 0000000000000000000000000000000000000000..d8f95b3b840e0d1c4fed4055f2736c4b9f787e80
 --- /dev/null
 +++ b/protocol/vmess/outbound_splice_test.go
-@@ -0,0 +1,81 @@
+@@ -0,0 +1,82 @@
 +// SPDX-License-Identifier: MIT
 +package vmess
 +
@@ -6519,9 +6494,9 @@ index 0000000000000000000000000000000000000000..4f5c6aedb7283bf7e655d729cb2656c4
 +
 +type dummyRawConn struct{}
 +
-+func (dummyRawConn) Control(func(fd uintptr)) error      { return nil }
-+func (dummyRawConn) Read(func(fd uintptr) bool) error    { return nil }
-+func (dummyRawConn) Write(func(fd uintptr) bool) error   { return nil }
++func (dummyRawConn) Control(func(fd uintptr)) error    { return nil }
++func (dummyRawConn) Read(func(fd uintptr) bool) error  { return nil }
++func (dummyRawConn) Write(func(fd uintptr) bool) error { return nil }
 +
 +func TestVMessZeroSpliceConnHandshakeTransition(t *testing.T) {
 +	p1, p2 := net.Pipe()
@@ -6539,25 +6514,26 @@ index 0000000000000000000000000000000000000000..4f5c6aedb7283bf7e655d729cb2656c4
 +		rawConn:      rawKTLS,
 +	}
 +
-+	// Before VMess AEAD request/response header exchange completes, splice MUST be blocked.
 +	if N.SyscallAvailableForWrite(wrapped) || N.SyscallAvailableForRead(wrapped) {
 +		t.Fatalf("expected splice disabled while VMess handshake is pending")
 +	}
 +
-+	// Once VMess header write completes, TX splice into underlying kTLS conn becomes available.
 +	early.needWrite = false
 +	if !N.SyscallAvailableForWrite(wrapped) {
 +		t.Fatalf("expected TX splice enabled after VMess request header sent")
 +	}
 +	_, txRaw := N.SyscallConnForWrite(wrapped)
-+	if txRaw == nil {
-+		t.Fatalf("expected non-nil SyscallConnForWrite after VMess handshake")
++	if txRaw != rawKTLS.raw || N.SyscallAvailableForRead(wrapped) {
++		t.Fatalf("TX alone must expose the underlying socket after the request header")
 +	}
 +
-+	// Once VMess response header is read, RX splice becomes available.
 +	early.needRead = false
 +	if !N.SyscallAvailableForRead(wrapped) {
 +		t.Fatalf("expected RX splice enabled after VMess response header read")
++	}
++	_, rxRaw := N.SyscallConnForRead(wrapped)
++	if rxRaw != rawKTLS.raw || !N.SyscallAvailableForWrite(wrapped) {
++		t.Fatal("both directions must expose the socket after handshake")
 +	}
 +}
 diff --git a/third_party/go-zx279133-sec/README.md b/third_party/go-zx279133-sec/README.md
@@ -7052,10 +7028,10 @@ index 0000000000000000000000000000000000000000..53fc4fc7dcfec4fd9d17fdc076c36ccb
 +}
 diff --git a/third_party/go-zx279133-sec/arena_batch_test.go b/third_party/go-zx279133-sec/arena_batch_test.go
 new file mode 100644
-index 0000000000000000000000000000000000000000..2ef0e044bb0e825d84ed8bbaef89e999d4ad7e0d
+index 0000000000000000000000000000000000000000..df372d0281f53f83a46f84b9b380c97ef24cd40b
 --- /dev/null
 +++ b/third_party/go-zx279133-sec/arena_batch_test.go
-@@ -0,0 +1,241 @@
+@@ -0,0 +1,244 @@
 +// SPDX-License-Identifier: MIT
 +package zx279133sec
 +
@@ -7182,9 +7158,9 @@ index 0000000000000000000000000000000000000000..2ef0e044bb0e825d84ed8bbaef89e999
 +			for i := 0; i < nPkts; i++ {
 +				nonce := make([]byte, 12)
 +				_, _ = rng.Read(nonce)
-+				aadLen := rng.Intn(65) // 0..64 B QUIC header
++				aadLen := rng.Intn(maxInlineAAD + 1)
 +				if burst%50 == 0 && i == 0 {
-+					aadLen = 140 // exercise > maxInlineAAD software fallback interleaving
++					aadLen = maxInlineAAD + 1 // exercise > maxInlineAAD software fallback interleaving
 +				}
 +				aad := make([]byte, aadLen)
 +				_, _ = rng.Read(aad)
@@ -7255,7 +7231,7 @@ index 0000000000000000000000000000000000000000..2ef0e044bb0e825d84ed8bbaef89e999
 +	refGCM, _ := cipher.NewGCM(blk)
 +
 +	arena := make([]byte, DefaultSlotSize)
-+	submitFn, _, _ := simulateKernelArenaBatch(t, refGCM, arena, 7)
++	submitFn, _, submitted := simulateKernelArenaBatch(t, refGCM, arena, 7)
 +
 +	items := make([]AEADBatchItem, 8)
 +	for i := range items {
@@ -7274,6 +7250,9 @@ index 0000000000000000000000000000000000000000..2ef0e044bb0e825d84ed8bbaef89e999
 +	}
 +
 +	err := executePackedArenaBatch(7, true, refGCM, 0, arena, items, submitFn, false)
++	if *submitted != len(items) {
++		t.Fatalf("tampered batch submitted %d operations, want %d", *submitted, len(items))
++	}
 +	if !errors.Is(err, ErrAuthFailed) {
 +		t.Fatalf("expected ErrAuthFailed on tampered packet, got %v", err)
 +	}
@@ -7463,10 +7442,10 @@ index 0000000000000000000000000000000000000000..1707962973d645e8e7ce474ab8febf81
 +}
 diff --git a/third_party/go-zx279133-sec/batch_coalescer_test.go b/third_party/go-zx279133-sec/batch_coalescer_test.go
 new file mode 100644
-index 0000000000000000000000000000000000000000..22650117a2d4f53d50ce3e617873d27282561acd
+index 0000000000000000000000000000000000000000..fa5dc91d9e701090c196c2715915927d044970b3
 --- /dev/null
 +++ b/third_party/go-zx279133-sec/batch_coalescer_test.go
-@@ -0,0 +1,146 @@
+@@ -0,0 +1,148 @@
 +// SPDX-License-Identifier: MIT
 +package zx279133sec
 +
@@ -7508,6 +7487,7 @@ index 0000000000000000000000000000000000000000..22650117a2d4f53d50ce3e617873d272
 +}
 +
 +func TestBatchCoalescerConcurrentCoalescing(t *testing.T) {
++
 +	ResetTelemetry()
 +	gate := make(chan struct{})
 +	firstEntered := make(chan struct{})
@@ -7527,7 +7507,7 @@ index 0000000000000000000000000000000000000000..22650117a2d4f53d50ce3e617873d272
 +			<-gate
 +		}
 +		for i := range ops {
-+			// Echo SessID into Status to verify per-op result routing.
++
 +			ops[i].Status = int32(ops[i].SessID)
 +		}
 +		return true, nil
@@ -7537,7 +7517,6 @@ index 0000000000000000000000000000000000000000..22650117a2d4f53d50ce3e617873d272
 +	var wg sync.WaitGroup
 +	errs := make(chan error, workers)
 +
-+	// Start leader first so it blocks inside submitFn.
 +	wg.Add(1)
 +	go func() {
 +		defer wg.Done()
@@ -7552,7 +7531,6 @@ index 0000000000000000000000000000000000000000..22650117a2d4f53d50ce3e617873d272
 +	}()
 +	<-firstEntered
 +
-+	// Launch followers while leader is in flight; they must coalesce.
 +	for i := 1; i < workers; i++ {
 +		id := uint32(100 + i)
 +		wg.Add(1)
@@ -7569,13 +7547,16 @@ index 0000000000000000000000000000000000000000..22650117a2d4f53d50ce3e617873d272
 +		}(id)
 +	}
 +
-+	// Wait briefly until followers are queued in c.pending.
 +	deadline := time.Now().Add(2 * time.Second)
-+	for time.Now().Before(deadline) {
++	for {
 +		c.mu.Lock()
-+		q := len(c.pending)
++		queued := len(c.pending)
 +		c.mu.Unlock()
-+		if q == workers-1 {
++		if queued == workers-1 {
++			break
++		}
++		if time.Now().After(deadline) {
++			t.Errorf("only %d of %d followers queued", queued, workers-1)
 +			break
 +		}
 +		time.Sleep(time.Millisecond)
@@ -10519,10 +10500,10 @@ index 0000000000000000000000000000000000000000..9d518c3fb0467ca144869e28a7f24ba6
 +}
 diff --git a/third_party/go-zx279133-sec/sec_test.go b/third_party/go-zx279133-sec/sec_test.go
 new file mode 100644
-index 0000000000000000000000000000000000000000..3d98eaf6dcf907aea7d7cb41dda3a8306f7b6502
+index 0000000000000000000000000000000000000000..964d721cb2dcfe2ce664702f585b64201202b778
 --- /dev/null
 +++ b/third_party/go-zx279133-sec/sec_test.go
-@@ -0,0 +1,462 @@
+@@ -0,0 +1,481 @@
 +// SPDX-License-Identifier: MIT
 +package zx279133sec
 +
@@ -10535,6 +10516,7 @@ index 0000000000000000000000000000000000000000..3d98eaf6dcf907aea7d7cb41dda3a830
 +	"encoding/hex"
 +	"io"
 +	"net"
++	"slices"
 +	"sync"
 +	"sync/atomic"
 +	"testing"
@@ -10645,8 +10627,8 @@ index 0000000000000000000000000000000000000000..3d98eaf6dcf907aea7d7cb41dda3a830
 +	d.ReleaseSlot(0)
 +	d.ReleaseSlot(65536)
 +
-+	if _, err := d.AllocSession(AlgAES256GCM, nil); err == nil {
-+		t.Fatalf("expected error for empty key")
++	if _, err := d.AllocSession(AlgAES256GCM, nil); err != ErrInvalidArg {
++		t.Fatalf("empty key: %v", err)
 +	}
 +	if _, err := d.AllocSession(AlgAES256GCM, make([]byte, 32)); err != ErrUnavailable {
 +		t.Fatalf("expected ErrUnavailable on nil Device AllocSession, got %v", err)
@@ -10741,22 +10723,29 @@ index 0000000000000000000000000000000000000000..3d98eaf6dcf907aea7d7cb41dda3a830
 +	if !shouldTriggerGCRetry(&last, t0) {
 +		t.Fatalf("first GC retry should trigger")
 +	}
-+	if shouldTriggerGCRetry(&last, t0.Add(2*time.Second)) {
-+		t.Fatalf("GC retry inside 5s cooldown must be suppressed")
++	if shouldTriggerGCRetry(&last, t0.Add(gcRetryCooldown-time.Nanosecond)) {
++		t.Fatalf("GC retry inside cooldown must be suppressed")
 +	}
-+	if !shouldTriggerGCRetry(&last, t0.Add(6*time.Second)) {
-+		t.Fatalf("GC retry after 5s cooldown should trigger")
++	if !shouldTriggerGCRetry(&last, t0.Add(gcRetryCooldown)) {
++		t.Fatalf("GC retry after cooldown should trigger")
 +	}
 +}
 +
 +func TestAESCCMVectorAndRoundtrip(t *testing.T) {
-+	// NIST SP 800-38C / RFC 3610 compatible vector with 12-byte nonce (L=3) and 16-byte tag.
 +	key := mustHex(t, "404142434445464748494a4b4c4d4e4f")
 +	nonce := mustHex(t, "101112131415161718191a1b")
 +	aad := mustHex(t, "000102030405060708090a0b0c0d0e0f10111213")
 +	pt := mustHex(t, "202122232425262728292a2b2c2d2e2f3031323334353637")
 +
-+	for _, tagSize := range []int{8, 16} {
++	// OpenSSL AES-128-CCM vectors for the inputs above.
++	for _, tc := range []struct {
++		size int
++		want string
++	}{
++		{8, "e3b201a9f5b71a7a9b1ceaeccd97e70b6176aad9a4428aa5484392fbc1b09951"},
++		{16, "e3b201a9f5b71a7a9b1ceaeccd97e70b6176aad9a4428aa5c87ae488918de93f17dd3e4934347f44"},
++	} {
++		tagSize := tc.size
 +		aead, err := NewAESCCM(key, tagSize)
 +		if err != nil {
 +			t.Fatalf("NewAESCCM(tag=%d) failed: %v", tagSize, err)
@@ -10768,8 +10757,8 @@ index 0000000000000000000000000000000000000000..3d98eaf6dcf907aea7d7cb41dda3a830
 +		}
 +
 +		ct := aead.Seal(nil, nonce, pt, aad)
-+		if len(ct) != len(pt)+tagSize {
-+			t.Fatalf("unexpected CCM ct len: %d", len(ct))
++		if !bytes.Equal(ct, mustHex(t, tc.want)) {
++			t.Fatalf("CCM vector mismatch (tag=%d): %x", tagSize, ct)
 +		}
 +		got, err := aead.Open(nil, nonce, ct, aad)
 +		if err != nil || !bytes.Equal(got, pt) {
@@ -10794,17 +10783,15 @@ index 0000000000000000000000000000000000000000..3d98eaf6dcf907aea7d7cb41dda3a830
 +}
 +
 +func TestAESCTRCBCECBHMACRoundtrip(t *testing.T) {
-+	// 1) 128-bit big-endian counter carry test.
 +	var ctr [16]byte
 +	for i := 8; i < 16; i++ {
 +		ctr[i] = 0xff
 +	}
 +	addCounterBE128(&ctr, 2)
-+	if ctr[7] != 1 || ctr[15] != 1 {
++	if ctr != [16]byte{7: 1, 15: 1} {
 +		t.Fatalf("addCounterBE128 carry failed: %x", ctr)
 +	}
 +
-+	// 2) AES-128/192/256-CTR arbitrary chunking vs stdlib.
 +	iv := mustHex(t, "000102030405060708090a0b0c0d0e0f")
 +	plain := bytes.Repeat([]byte("zx279133-sec-ctr-test!"), 120)
 +	for _, klen := range []int{16, 24, 32} {
@@ -10833,7 +10820,6 @@ index 0000000000000000000000000000000000000000..3d98eaf6dcf907aea7d7cb41dda3a830
 +		}
 +	}
 +
-+	// 3) AES-128/192/256-CBC with SetIV, in-place decrypt, and concurrent StatelessCBC.
 +	cbcPlain := bytes.Repeat([]byte("0123456789abcdef"), 128) // 2048 bytes
 +	for _, klen := range []int{16, 24, 32} {
 +		key := bytes.Repeat([]byte{byte(klen + 3)}, klen)
@@ -10871,6 +10857,10 @@ index 0000000000000000000000000000000000000000..3d98eaf6dcf907aea7d7cb41dda3a830
 +		dec.SetIV(iv2)
 +		ct2 := make([]byte, len(cbcPlain))
 +		enc.CryptBlocks(ct2, cbcPlain)
++		cipher.NewCBCEncrypter(blk, iv2).CryptBlocks(wantCT, cbcPlain)
++		if !bytes.Equal(ct2, wantCT) {
++			t.Fatalf("AES-%d-CBC did not apply new IV", klen*8)
++		}
 +		pt2 := make([]byte, len(cbcPlain))
 +		dec.CryptBlocks(pt2, ct2)
 +		if !bytes.Equal(pt2, cbcPlain) {
@@ -10892,6 +10882,10 @@ index 0000000000000000000000000000000000000000..3d98eaf6dcf907aea7d7cb41dda3a830
 +				cBuf := make([]byte, len(cbcPlain))
 +				pBuf := make([]byte, len(cbcPlain))
 +				sEnc.CryptWithIV(cBuf, cbcPlain, piv[:])
++				cipher.NewCBCEncrypter(blk, piv[:]).CryptBlocks(pBuf, cbcPlain)
++				if !bytes.Equal(cBuf, pBuf) {
++					t.Errorf("StatelessCBC ignored IV for worker %d", id)
++				}
 +				sDec.CryptWithIV(pBuf, cBuf, piv[:])
 +				if !bytes.Equal(pBuf, cbcPlain) {
 +					t.Errorf("StatelessCBC mismatch for goroutine %d", id)
@@ -10901,7 +10895,6 @@ index 0000000000000000000000000000000000000000..3d98eaf6dcf907aea7d7cb41dda3a830
 +		wg.Wait()
 +	}
 +
-+	// 4) AES-128/192/256-ECB.
 +	for _, klen := range []int{16, 24, 32} {
 +		key := bytes.Repeat([]byte{byte(klen + 7)}, klen)
 +		ecb, err := NewAESECB(key)
@@ -10911,6 +10904,11 @@ index 0000000000000000000000000000000000000000..3d98eaf6dcf907aea7d7cb41dda3a830
 +		ct := make([]byte, len(cbcPlain))
 +		pt := make([]byte, len(cbcPlain))
 +		ecb.EncryptBlocks(ct, cbcPlain)
++		block, _ := aes.NewCipher(key)
++		block.Encrypt(pt[:16], cbcPlain[:16])
++		if !bytes.Equal(ct, bytes.Repeat(pt[:16], len(ct)/16)) {
++			t.Fatalf("AES-%d-ECB block mismatch", klen*8)
++		}
 +		ecb.DecryptBlocks(pt, ct)
 +		_ = ecb.Close()
 +		if !bytes.Equal(pt, cbcPlain) {
@@ -10918,7 +10916,6 @@ index 0000000000000000000000000000000000000000..3d98eaf6dcf907aea7d7cb41dda3a830
 +		}
 +	}
 +
-+	// 5) HMAC-SHA256 RFC 4231 Test Case 2 ("Jefe").
 +	h, err := NewHMACSHA256([]byte("Jefe"))
 +	if err != nil {
 +		t.Fatalf("NewHMACSHA256: %v", err)
@@ -10937,9 +10934,12 @@ index 0000000000000000000000000000000000000000..3d98eaf6dcf907aea7d7cb41dda3a830
 +	if AlgName(AlgAES128GCM) != "aes-128-gcm" || AlgName(AlgAES192CTR) != "aes-192-ctr" || AlgName(AlgHMACSHA256) != "hmac-sha256" {
 +		t.Fatalf("unexpected AlgName output")
 +	}
-+	names := SupportedAlgNames(0x1ffffe)
-+	if len(names) != 20 {
-+		t.Fatalf("expected 20 algorithms in mask 0x1ffffe, got %d (%v)", len(names), names)
++	if got := SupportedAlgNames((1 << AlgMax) - 2); len(got) != int(AlgMax)-1 {
++		t.Fatalf("incomplete algorithm list: %v", got)
++	}
++	mask := uint64(1<<AlgAES128GCM | 1<<AlgHMACSHA256 | 1<<AlgAES192CTR | 1<<63)
++	if got := SupportedAlgNames(mask); !slices.Equal(got, []string{"aes-128-gcm", "hmac-sha256", "aes-192-ctr"}) {
++		t.Fatalf("unexpected mask decoding: %v", got)
 +	}
 +
 +	ResetTelemetry()
@@ -10972,7 +10972,7 @@ index 0000000000000000000000000000000000000000..3d98eaf6dcf907aea7d7cb41dda3a830
 +
 +	ResetTelemetry()
 +	snap2 := SnapshotTelemetry()
-+	if snap2.AESGCM.TX.HWOps != 0 || snap2.AESGCM.RX.HWOps != 0 || snap2.AESCBC.TX.HWOps != 0 {
++	if snap2 != (TelemetrySnapshot{}) {
 +		t.Fatalf("ResetTelemetry did not zero counters: %+v", snap2)
 +	}
 +}
@@ -12001,10 +12001,10 @@ index 0000000000000000000000000000000000000000..21a6dcebe51dbd1d4887783e5e5ea10b
 +}
 diff --git a/third_party/go-zx279133-sec/ss_arena_test.go b/third_party/go-zx279133-sec/ss_arena_test.go
 new file mode 100644
-index 0000000000000000000000000000000000000000..e88855d7bc5c7e7e69f52d3f64d6088bb0841dcf
+index 0000000000000000000000000000000000000000..c957a715e3b57c4c473253efbf2113faa13dbb93
 --- /dev/null
 +++ b/third_party/go-zx279133-sec/ss_arena_test.go
-@@ -0,0 +1,269 @@
+@@ -0,0 +1,292 @@
 +// SPDX-License-Identifier: MIT
 +package zx279133sec
 +
@@ -12012,10 +12012,10 @@ index 0000000000000000000000000000000000000000..e88855d7bc5c7e7e69f52d3f64d6088b
 +	"bytes"
 +	"crypto/aes"
 +	"crypto/cipher"
-+	"crypto/rand"
 +	"encoding/binary"
 +	"errors"
 +	"io"
++	"math/rand"
 +	"testing"
 +	"unsafe"
 +)
@@ -12051,6 +12051,7 @@ index 0000000000000000000000000000000000000000..e88855d7bc5c7e7e69f52d3f64d6088b
 +func encodeStandardSS(t *testing.T, aead cipher.AEAD, payload []byte, maxChunk int) []byte {
 +	t.Helper()
 +	var nonce [12]byte
++	var counter uint64
 +	var out bytes.Buffer
 +	for len(payload) > 0 {
 +		n := len(payload)
@@ -12060,17 +12061,20 @@ index 0000000000000000000000000000000000000000..e88855d7bc5c7e7e69f52d3f64d6088b
 +		var lenPlain [2]byte
 +		binary.BigEndian.PutUint16(lenPlain[:], uint16(n))
 +		out.Write(aead.Seal(nil, nonce[:], lenPlain[:], nil))
-+		SSIncreaseNonce(nonce[:])
++		counter++
++		binary.LittleEndian.PutUint64(nonce[:], counter)
 +		out.Write(aead.Seal(nil, nonce[:], payload[:n], nil))
-+		SSIncreaseNonce(nonce[:])
++		counter++
++		binary.LittleEndian.PutUint64(nonce[:], counter)
 +		payload = payload[n:]
 +	}
 +	return out.Bytes()
 +}
 +
 +func TestSSWriteSlotBatch_ExactWireInteropAndBatching(t *testing.T) {
++	rng := rand.New(rand.NewSource(42))
 +	key := make([]byte, 32)
-+	_, _ = rand.Read(key)
++	_, _ = rng.Read(key)
 +	blk, err := aes.NewCipher(key)
 +	if err != nil {
 +		t.Fatal(err)
@@ -12088,13 +12092,13 @@ index 0000000000000000000000000000000000000000..e88855d7bc5c7e7e69f52d3f64d6088b
 +	}{
 +		{"small_64B", 64, 0x3FFF, 2},
 +		{"one_16K_chunk", 0x3FFF, 0x3FFF, 2},
-+		{"two_chunks_32K", 32768, 0x3FFF, 6},      // 16383 + 16383 + 2 -> 3 chunks = 6 ops in 1 ioctl!
++		{"two_chunks_32K", 32768, 0x3FFF, 6},        // 16383 + 16383 + 2 -> 3 chunks = 6 ops in 1 ioctl!
 +		{"three_chunks_49K", 3 * 0x3FFF, 0x3FFF, 6}, // exact 3 chunks in 1 ioctl!
 +		{"ss2022_32K", 32734, 32734, 2},
 +	} {
 +		t.Run(tc.name, func(t *testing.T) {
 +			plain := make([]byte, tc.size)
-+			_, _ = rand.Read(plain)
++			_, _ = rng.Read(plain)
 +			wantWire := encodeStandardSS(t, sw, plain, tc.maxChunk)
 +
 +			slotBuf := make([]byte, DefaultSlotSize)
@@ -12116,6 +12120,9 @@ index 0000000000000000000000000000000000000000..e88855d7bc5c7e7e69f52d3f64d6088b
 +				if err != nil {
 +					t.Fatalf("ssWriteSlotBatch: %v", err)
 +				}
++				if consumed <= 0 || consumed > len(rem) {
++					t.Fatalf("invalid consumed count %d for %d bytes", consumed, len(rem))
++				}
 +				for i := 0; i < nFrames; i++ {
 +					gotWire.Write(frames[i])
 +				}
@@ -12132,13 +12139,14 @@ index 0000000000000000000000000000000000000000..e88855d7bc5c7e7e69f52d3f64d6088b
 +}
 +
 +func TestSSDecodeSlotFrames_PipelinedBatch2AndFragmented(t *testing.T) {
++	rng := rand.New(rand.NewSource(42))
 +	key := make([]byte, 32)
-+	_, _ = rand.Read(key)
++	_, _ = rng.Read(key)
 +	blk, _ := aes.NewCipher(key)
 +	sw, _ := cipher.NewGCM(blk)
 +
 +	plain := make([]byte, 5*0x3FFF+777)
-+	_, _ = rand.Read(plain)
++	_, _ = rng.Read(plain)
 +	wire := encodeStandardSS(t, sw, plain, 0x3FFF)
 +
 +	for _, tc := range []struct {
@@ -12163,10 +12171,14 @@ index 0000000000000000000000000000000000000000..e88855d7bc5c7e7e69f52d3f64d6088b
 +			var out bytes.Buffer
 +
 +			for out.Len() < len(plain) {
++				prev := srcPos
 +				if len(r.plainStash) > 0 {
 +					n, err := r.ReadInto(nonce[:], dst, nil, nil)
 +					if err != nil {
 +						t.Fatal(err)
++					}
++					if n == 0 {
++						t.Fatal("stashed data made no progress")
 +					}
 +					out.Write(dst[:n])
 +					continue
@@ -12194,12 +12206,15 @@ index 0000000000000000000000000000000000000000..e88855d7bc5c7e7e69f52d3f64d6088b
 +				if err != nil {
 +					t.Fatalf("decodeSlotFrames: %v", err)
 +				}
++				if n == 0 && srcPos == prev {
++					t.Fatal("decoder made no progress")
++				}
 +				out.Write(dst[:n])
 +			}
 +			if !bytes.Equal(out.Bytes(), plain) {
 +				t.Fatalf("decrypted mismatch: got %d B, want %d B", out.Len(), len(plain))
 +			}
-+			if tc.wantPipe2 && maxOps < 2 {
++			if calls == 0 || (tc.wantPipe2 && maxOps < 2) {
 +				t.Fatalf("expected pipelined SUBMIT_BATCH(2), got maxOps=%d", maxOps)
 +			}
 +		})
@@ -12207,13 +12222,14 @@ index 0000000000000000000000000000000000000000..e88855d7bc5c7e7e69f52d3f64d6088b
 +}
 +
 +func TestSSDecodeSlotFrames_AuthFailureRejected(t *testing.T) {
++	rng := rand.New(rand.NewSource(42))
 +	key := make([]byte, 32)
-+	_, _ = rand.Read(key)
++	_, _ = rng.Read(key)
 +	blk, _ := aes.NewCipher(key)
 +	sw, _ := cipher.NewGCM(blk)
 +
 +	plain := make([]byte, 20000)
-+	_, _ = rand.Read(plain)
++	_, _ = rng.Read(plain)
 +	wire := encodeStandardSS(t, sw, plain, 0x3FFF)
 +
 +	// Corrupt 2nd frame's length tag (pipelined op[1] in SUBMIT_BATCH(2)).
@@ -12233,19 +12249,20 @@ index 0000000000000000000000000000000000000000..e88855d7bc5c7e7e69f52d3f64d6088b
 +		},
 +		false,
 +	)
-+	if !errors.Is(err, ErrAuthFailed) {
++	if maxOps != 2 || !errors.Is(err, ErrAuthFailed) {
 +		t.Fatalf("expected ErrAuthFailed on corrupted pipelined hdr, got %v", err)
 +	}
 +}
 +
 +func TestSSSoftwareFallbackRoundTrip(t *testing.T) {
++	rng := rand.New(rand.NewSource(42))
 +	key := make([]byte, 16)
-+	_, _ = rand.Read(key)
++	_, _ = rng.Read(key)
 +	blk, _ := aes.NewCipher(key)
 +	sw, _ := cipher.NewGCM(blk)
 +
 +	plain := make([]byte, 40000)
-+	_, _ = rand.Read(plain)
++	_, _ = rng.Read(plain)
 +
 +	var wire bytes.Buffer
 +	var txNonce, rxNonce [12]byte
@@ -12255,11 +12272,17 @@ index 0000000000000000000000000000000000000000..e88855d7bc5c7e7e69f52d3f64d6088b
 +		t.Fatalf("WriteChunks: n=%d err=%v", n, err)
 +	}
 +
++	if !bytes.Equal(wire.Bytes(), encodeStandardSS(t, sw, plain, 0x3FFF)) {
++		t.Fatal("software fallback wire mismatch")
++	}
 +	r := NewSSArenaReader(sw, 0x3FFF)
 +	var got bytes.Buffer
 +	buf := make([]byte, 7000)
 +	for {
 +		m, err := r.ReadInto(rxNonce[:], buf, &wire, nil)
++		if m == 0 && err == nil {
++			t.Fatal("software reader made no progress")
++		}
 +		if m > 0 {
 +			got.Write(buf[:m])
 +		}

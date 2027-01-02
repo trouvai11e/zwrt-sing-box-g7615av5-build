@@ -197,7 +197,7 @@ fn main() -> ExitCode {
 mod tests {
     use super::*;
     #[test]
-    fn modes() {
+    fn full_build_accepts_one_optional_handoff_directory() {
         assert_eq!(
             parse(&["build", "full"]),
             Some(Action::Build(Mode::Full, None))
@@ -206,20 +206,30 @@ mod tests {
             parse(&["build", "full", "--core-from", "测试 路径"]),
             Some(Action::Build(Mode::Full, Some("测试 路径".into())))
         );
-        assert!(parse(&["build", "sing-box", "--skip-verify"]).is_none());
+        for invalid in ["", "--skip-verify"] {
+            assert!(parse(&["build", "full", "--core-from", invalid]).is_none());
+        }
+        assert!(parse(&["build", "full", "--core-from", "a", "--core-from", "b"]).is_none());
     }
     #[test]
-    fn locked_ids() {
+    fn commit_requires_exactly_forty_lowercase_hex_digits() {
+        assert!(hex(&"ab12".repeat(10), 40));
         assert!(!hex("main", 40));
         assert!(!hex(&"f".repeat(39), 40));
-        assert!(!hex(&"G".repeat(40), 40));
+        assert!(!hex(&"f".repeat(41), 40));
+        assert!(!hex(&"A".repeat(40), 40));
+        assert!(!hex(&"g".repeat(40), 40));
     }
 
     #[test]
-    fn reject_unknown_release_fields() {
-        let lock =
-            include_str!("../versions.toml").replace("[sing_box]", "[sing_box]\ntag = 'main'");
-        assert!(toml::from_str::<Versions>(&lock).is_err());
+    fn reject_unknown_release_fields() -> Result<()> {
+        let mut lock = toml::Value::try_from(Versions::read()?)?;
+        lock["sing_box"]
+            .as_table_mut()
+            .unwrap()
+            .insert("tag".into(), "main".into());
+        assert!(lock.try_into::<Versions>().is_err());
+        Ok(())
     }
 
     #[test]
@@ -230,8 +240,9 @@ mod tests {
         assert_eq!(metadata["sing_box"]["commit"], v.sing_box.source.commit);
         assert_eq!(metadata["sing_box"]["version"], "2.5.17");
         assert_eq!(
-            v.sing_box.build_version(&Commit("a".repeat(40))),
-            "2.5.17-zxsec-aaaaaaaaaaaa"
+            v.sing_box
+                .build_version(&Commit("0123456789abcdef0123456789abcdef01234567".into())),
+            "2.5.17-zxsec-0123456789ab"
         );
         Ok(())
     }

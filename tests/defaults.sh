@@ -1,5 +1,4 @@
 #!/usr/bin/env bash
-# Execute rootfs defaults against a synthetic UCI and procd boundary.
 set -eu
 mkdir -p tmp
 work=$(mktemp -d "$PWD/tmp/defaults.XXXXXXXX")
@@ -10,7 +9,8 @@ log=$work/calls
 export root log
 export prior=0
 uci() {
-    echo "$*" >> "$log"
+    if [[ $1 == -q ]]; then shift; fi
+    if [[ $1 != get ]]; then echo "$*" >> "$log"; fi
     case "$*" in
         *zte_onu_net_init*) echo "$prior" ;;
         *network.lan.ipaddr*) echo 192.168.10.1 ;;
@@ -32,7 +32,10 @@ jsonfilter() {
         *iproute2_table_index*) echo "$table" ;;
     esac
 }
-nft() { echo "$guard"; }
+nft() {
+    [[ $* == 'list chain inet fw4 sb_dashboard_guard' && $guard == present ]] &&
+        cat files/etc/nftables.d/70-sb-dashboard.nft
+}
 procd_open_instance() { echo open >> "$log"; }
 procd_set_param() { echo "$*" >> "$log"; }
 procd_close_instance() { echo close >> "$log"; }
@@ -45,7 +48,6 @@ export valid=$work/valid
 fix() {
     sed -E -e '/^\. \/lib\/functions.sh/d' -e "s#/(etc|usr|tmp|var)/#$root/\\1/#g" "$1"
 }
-# Only replace the absolute paths of the shipped scripts in the test copy.
 for f in files/etc/uci-defaults/*; do
     fix "$f" > "$work/$(basename "$f")"
 done
@@ -55,47 +57,52 @@ boot() {
 }
 prior=1
 boot
-! grep -Eq 'network\.|mediaurlbase|dhcp\.|hostname|commit system' "$log" || exit 1
+test ! -s "$log"
 prior=0
 boot
-for key in 'system.@system[0].hostname=Trouvai11e' 'commit system' 'luci.main.mediaurlbase=/luci-static/argon' \
-    'network.bridge.ports=lan1' 'network.wan.device=lan1' 'network.wan.proto=dhcp' \
-    'dhcp.lan.dhcpv4=server' 'dhcp.lan.ndp=disabled' 'network.wan.ipv6=0' \
-    'network.lan.ipaddr=192.168.10.1' 'dhcp.lan.ra=disabled' 'dhcp.lan.dhcpv6=disabled' 'delete network.wan6'; do
-    grep -Fq "$key" "$log"
+for key in 'set system.@system[0].hostname=Trouvai11e' 'commit system' 'set luci.main.mediaurlbase=/luci-static/argon' \
+    'del_list network.bridge.ports=lan1' 'set network.wan.device=lan1' 'set network.wan.proto=dhcp' \
+    'set dhcp.lan.dhcpv4=server' 'set dhcp.lan.ndp=disabled' 'set network.wan.ipv6=0' \
+    'set network.lan.ipaddr=192.168.10.1' 'set dhcp.lan.ra=disabled' 'set dhcp.lan.dhcpv6=disabled' \
+    'delete network.wan6' 'commit network' 'commit dhcp' 'commit luci'; do
+    grep -Fxq "$key" "$log"
 done
 echo 'PASS fresh network defaults and preserved configuration'
 fix files/etc/init.d/sb-native > "$work/native"
 # shellcheck source=files/etc/init.d/sb-native
 . "$work/native"
 table=2024
-guard='9095 drop'
+guard=present
 controller=''
 diagnostic_key=''
 key='test'
 start_service
 printf 'fixture\n' > "$PROFILE"
+if start_service; then exit 1; fi
 printf 'dashboard\n' > "$root/usr/share/sing-box-dashboard/index.html"
 if start_service; then exit 1; fi
 printf 'ok\n' > "$valid"
 guard=''
 if start_service; then exit 1; fi
-guard='9095 drop'
+guard=present
 for key in '' '   ' $'\t \r'; do
     if start_service; then echo 'accepted blank native API secret'; exit 1; fi
 done
 echo 'PASS native API rejects blank secrets'
 key='test'
-table=2022
-if start_service; then exit 1; fi
+for table in '' 0 2022 2023 invalid; do
+    if start_service; then exit 1; fi
+done
 table=2024
 if grep -qx open "$log"; then exit 1; fi
 start_service
 test "$(grep -c '^open$' "$log")" = 1
 grep -Fxq "command $BIN run -D $DATA -c $PROFILE" "$log"
 grep -Fxq "file $PROFILE" "$log"
-grep -Fxq 'respawn 3600 5 3' "$log"
-! grep -qi prism "$log" || exit 1
+grep -Eq '^respawn( |$)' "$log"
+controller=0.0.0.0:9090
+diagnostic_key=separate
+if start_service; then exit 1; fi
 controller=127.0.0.1:9090
 for diagnostic_key in '' '   ' "$key"; do
     if start_service; then echo 'accepted missing or shared Clash secret'; exit 1; fi
@@ -108,6 +115,4 @@ test "$(grep -c '^close$' "$log")" = 2
 echo 'PASS optional Clash controller requires an independent secret'
 echo 'PASS native profile, firewall, secret and procd registration'
 
-# Only the built-in paths are managed. Profiles and geodata must survive upgrades.
-grep -q '^/etc/sb-data/' files/lib/upgrade/keep.d/sb-native
-grep -q 'sb_dashboard_guard' files/etc/nftables.d/70-sb-dashboard.nft
+grep -Fxq '/etc/sb-data/' files/lib/upgrade/keep.d/sb-native

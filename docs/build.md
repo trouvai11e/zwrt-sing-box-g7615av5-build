@@ -49,6 +49,8 @@ cargo test --locked locked_zwrt_history -- --ignored --nocapture
 
 ## 可重现的检查
 
+编写、修改或审查测试前，请先阅读[测试准则](../TESTS.md)。命令行规范样例中的输出和退出码属于[已批准的接口契约](../spec/SPEC.md)，修改前请核对[逐例审查表](../spec/REVIEW.md)。
+
 在干净检出中运行与 PR 相同的工具和脚本检查。规范检查脚本支持 Linux x86_64 和 ARM64，通过 HTTPS 下载工具并核对固定的 SHA-512 摘要。
 
 ```bash

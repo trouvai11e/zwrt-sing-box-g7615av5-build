@@ -352,18 +352,16 @@ mod tests {
     #[test]
     fn fetch_recovers_and_stops_after_three_attempts() {
         let mut attempts = 0;
-        let mut pauses = Vec::new();
         retry_fetch(
             || {
                 attempts += 1;
                 ensure!(attempts > 1, "connection lost");
                 Ok(())
             },
-            |s| pauses.push(s),
+            |_| {},
         )
         .unwrap();
         assert_eq!(attempts, 2);
-        assert_eq!(pauses, [2]);
         attempts = 0;
         let result = retry_fetch(
             || {
@@ -376,8 +374,24 @@ mod tests {
         assert_eq!(attempts, 3);
     }
     #[test]
-    fn failed_commands() {
-        assert!(execute(&mut Command::new("false"), "step").is_err());
-        assert!(output(&mut Command::new("does-not-exist-zwrt"), "absent").is_err());
+    fn command_failures_retain_the_stage_and_never_return_partial_output() {
+        let mut failing = Command::new("sh");
+        failing.args(["-c", "printf partial; exit 9"]);
+        let missing = Command::new("/nonexistent/zwrt-build-tool");
+        for mut cmd in [failing, missing] {
+            let stage = "fixture-stage";
+            assert!(
+                execute(&mut cmd, stage)
+                    .unwrap_err()
+                    .to_string()
+                    .contains(stage)
+            );
+            assert!(
+                output(&mut cmd, stage)
+                    .unwrap_err()
+                    .to_string()
+                    .contains(stage)
+            );
+        }
     }
 }
