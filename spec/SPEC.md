@@ -58,7 +58,7 @@ usage: zwrt-build build sing-box | build full [--core-from DIR] | verify <sing-b
 
 ## 范围外
 
-本地命令不推送、不发布、不刷机。定时工作流检查上游版本，按仓库设置创建升级 PR。产品构建须手动触发，验证通过后创建 Release 草稿。`Publish Candidate` 默认仅核验，操作者须另行确认实机验收和发布，才能公开原候选草稿。不上载个人配置，不修改 sing-box-json-rewrite，不重写 Go 内核和 ZWRT Makefile，不在路由器安装 Rust。真实网络与硬件加速另行实机验证。
+本地命令不推送、不发布、不刷机。定时任务检查 ZWRT 与 sing-box，任一更新就按同一份锁定清单完整构建并生成草稿。手动构建可选上游最新版本或仓库基线。`Publish` 默认仅核验，须确认实机验收和发布后才能公开原草稿。不上载个人配置，不修改 sing-box-json-rewrite，不重写 Go 内核和 ZWRT Makefile，不在路由器安装 Rust。真实网络与硬件加速另行实机验证。
 
 ## Open questions
 
