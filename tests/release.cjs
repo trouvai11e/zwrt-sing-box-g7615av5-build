@@ -95,7 +95,6 @@ for (const mode of ['full', 'sing-box']) test(mode + ' goes from a verified pack
     t.after(() => { process.env.PATH = path; });
     process.env.PATH = work + ':' + path;
     fs.writeFileSync('gh', '#!/bin/sh\ncase "$1" in release) cat ../../prior.json ;; api) echo behind ;; *) exit 1 ;; esac\n', { mode: 0o755 });
-    fs.writeFileSync('git', '#!/bin/sh\nif [ "$1" = log ]; then exit 0; fi\nexec /usr/bin/git "$@"\n', { mode: 0o755 });
     fs.mkdirSync('tmp/release', { recursive: true });
     fs.mkdirSync('tmp/receipt');
     const full = mode === 'full';
@@ -163,18 +162,29 @@ for (const mode of ['full', 'sing-box']) test(mode + ' goes from a verified pack
             writes++;
             assert.equal(body.draft, false);
             assert.equal(body.make_latest, String(full));
-            assert.ok(body.body.includes('/actions/runs/123') && body.body.includes('/actions/runs/456'));
+            const prefix = full ? 'ZWRT G7615AV5 · r42 · ' : '';
+            const arch = full ? '' : 'Linux ARM64 · ';
+            assert.equal(body.name, prefix + 'sing-box v' + versions.sing_box.version + ' ZXSEC · ' + arch +
+                new Intl.DateTimeFormat('sv-SE', { timeZone: 'Asia/Shanghai' }).format().replaceAll('-', '.'));
+            assert.deepEqual(body.body.match(/^## .+$/gm), full ? ['## ZWRT', '## sing-box'] : ['## sing-box']);
+            assert.equal(body.body.includes('修复无线唤醒'), full);
+            assert.ok(body.body.includes('修复 UDP 转发'));
+            assert.doesNotMatch(body.body, /actions\/runs|实机验收|sysupgrade\.bin|SHA256SUMS|Build \d/);
+            assert.ok(fs.readFileSync('summary', 'utf8').includes(body.body));
             assert.ok(!Object.hasOwn(body, 'assets'));
             return Object.assign(release, body, { published_at: '2027-01-01' });
         default: throw new Error('unexpected path ' + path);
         }
     }
     const input = { ...env, BUILD_ID: '123', GITHUB_RUN_ID: '456', GITHUB_RUN_ATTEMPT: '1',
+        ZWRT_SUMMARY: '修复无线唤醒', SING_BOX_SUMMARY: '修复 UDP 转发',
         GITHUB_EVENT_NAME: 'workflow_dispatch', ACCEPTED: 'false', PUBLISH: 'false' };
     input.GH_TOKEN = 'fixture';
     input.PIN = JSON.stringify(select(input, api));
     const verify = () => publish(input, api);
     verify();
+    assert.equal(writes, 0);
+    assert.ok(fs.readFileSync('summary', 'utf8').includes('修复 UDP 转发'));
     releases.push({ draft: false, prerelease: false, published_at: '2027-01-01', tag_name: tag.replace('123', '124') });
     assert.throws(verify, /newer release/);
     releases.pop();
