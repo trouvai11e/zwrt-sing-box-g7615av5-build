@@ -60,9 +60,19 @@ case "$1" in
       jq --arg notes "${5#body=}" --arg tag "$tag" '.body=$notes | .tag_name=$tag' "$db" > "$db.new"
       mv "$db.new" "$db"
     fi ;;
+  "$url/assets/900")
+    [[ $2 == --method && $3 == DELETE ]]
+    jq -e 'select(.draft and any(.assets[]; .id==900 and .state=="starter")) |
+      .assets |= map(select(.id!=900))' "$db" > "$db.new"
+    mv "$db.new" "$db" ;;
   --method)
     [[ $2 == POST && $5 == --input && $7 == "https://uploads.github.com/$url/42/assets?name=$6" ]]
-    [[ $6 != "$FAIL_FILE" ]] || exit 25
+    if [[ $6 == "$FAIL_FILE" || ( $6 == "${FAIL_ONCE:-}" && ! -e $db.once ) ]]; then
+      jq --arg name "$6" '.assets += [{id:900,name:$name,digest:null,size:0,state:"starter"}]' "$db" > "$db.new"
+      mv "$db.new" "$db"
+      if [[ $6 == "${FAIL_ONCE:-}" ]]; then touch "$db.once"; fi
+      exit 25
+    fi
     jq --arg name "$6" --arg hash "sha256:$(sha256sum "$6"|cut -d' ' -f1)" --argjson size "$(stat -c %s "$6")" \
       '.assets += [{id:(100 + (.assets|length)),name:$name,digest:$hash,size:$size,state:"uploaded"}]' "$db" > "$db.new"
     mv "$db.new" "$db" ;;
@@ -93,9 +103,10 @@ for MODE in sing-box full; do
   export EXPECTED
   FAIL_FILE=sing-box-linux-arm64-zxsec.gz
   if draft; then exit 1; fi
-  jq -e '.draft and (.assets|length==1)' "$FAKE_DB" >/dev/null
+  jq -e '.draft and (.assets|length==2) and .assets[0].state=="uploaded" and .assets[1].state=="starter"' "$FAKE_DB" >/dev/null
   FAIL_FILE=''
-  draft || { cat "$work/result"; exit 1; }
+  FAIL_ONCE=SHA256SUMS draft || { cat "$work/result"; exit 1; }
+  test -e "$FAKE_DB.once"
   draft
   jq -e --argjson n "$count" '.draft and (.assets|length==$n)' "$FAKE_DB" >/dev/null
   jq -e --arg version "$version" '(.name|contains("v"+$version) and endswith("Build 7") and test("[0-9]{4}\\.[0-9]{2}\\.[0-9]{2}"))
@@ -128,7 +139,7 @@ for MODE in sing-box full; do
   jq '.draft=false' "$FAKE_DB" > "$work/published"
   mv "$work/published" "$FAKE_DB"
   if draft; then exit 1; fi
-  echo "PASS $MODE interrupted upload, resume, duplicate, bad digest, published release"
+  echo "PASS $MODE starter recovery, retry, resume, duplicate, bad digest, published release"
 done
 
 # Reuse only the fake release API above for the complete candidate handoff.
