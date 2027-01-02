@@ -11,6 +11,7 @@ const sha = /^[0-9a-f]{40}$/;
 const number = /^[1-9]\d{0,14}$/;
 const digest = bytes => createHash('sha256').update(bytes).digest('hex');
 const git = (...args) => execFileSync('git', args, { encoding: 'utf8' });
+const patchDigest = ref => digest(execFileSync('git', ['cat-file', 'blob', ref], { maxBuffer: 100 * 1024 * 1024 }));
 const github = path => JSON.parse(execFileSync('gh', ['api', 'repos/' + repo + path], {
     encoding: 'utf8', timeout: 30000,
 }));
@@ -75,13 +76,14 @@ function snapshot(pr, base, MODE, api) {
     const lock = git('show', head + ':versions.toml');
     const { component, pins } = upgrade(git('show', base + ':versions.toml'), lock, MODE);
     assert.ok(pr.head.ref.startsWith('upgrade/' + component + '-'), 'wrong upgrade branch');
-    const run = api('/actions/workflows/validation.yml/runs?event=pull_request&head_sha=' + head +
+    const run = api('/actions/workflows/validation.yml/runs?event=pull_request&status=completed&head_sha=' + head +
         '&branch=' + encodeURIComponent(pr.head.ref) + '&per_page=1').workflow_runs[0];
     assert.equal(run?.head_sha, head, 'no validation for this commit');
     assert.equal(run.head_repository.full_name, repo);
     assert.equal(run.head_branch, pr.head.ref);
     assert.equal(run.conclusion, 'success', 'validation did not pass');
-    const jobs = api('/actions/runs/' + run.id + '/jobs').jobs;
+    assert.ok(Number.isSafeInteger(run.run_attempt) && run.run_attempt > 0, 'invalid validation attempt');
+    const jobs = api('/actions/runs/' + run.id + '/attempts/' + run.run_attempt + '/jobs').jobs;
     assert.ok(jobs.some(j => j.name === 'Project Validation' && j.head_sha === head && j.conclusion === 'success'),
         'missing successful Project Validation');
     const patches = git('ls-tree', '-r', '--name-only', head, '--', 'patches', 'ci/download.patch')
@@ -89,7 +91,7 @@ function snapshot(pr, base, MODE, api) {
     return {
         pr: pr.number, mode: MODE, component, base_sha: base, candidate_sha: head,
         candidate_tree: git('rev-parse', head + '^{tree}').trim(), pins,
-        patch_sha256: Object.fromEntries(patches.map(path => [path, digest(git('show', head + ':' + path))])),
+        patch_sha256: Object.fromEntries(patches.map(path => [path, patchDigest(head + ':' + path)])),
         validation_run: run.id, validation_attempt: run.run_attempt,
     };
 }
