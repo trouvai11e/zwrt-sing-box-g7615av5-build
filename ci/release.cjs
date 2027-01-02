@@ -93,7 +93,8 @@ function render(env, record, releases) {
         cwd: 'tmp/release', input: JSON.stringify(releases), encoding: 'utf8',
         env: { PATH: process.env.PATH, MODE: record.mode, GITHUB_REPOSITORY: repo, GH_TOKEN: env.GH_TOKEN, PUBLISH: env.PUBLISH,
             GITHUB_RUN_ID: record.build_run_id, GITHUB_SHA: record.commit,
-            ZWRT_SUMMARY: env.ZWRT_SUMMARY, SING_BOX_SUMMARY: env.SING_BOX_SUMMARY },
+            ZWRT_SUMMARY: env.ZWRT_SUMMARY, SING_BOX_SUMMARY: env.SING_BOX_SUMMARY,
+            RELEASE_SUMMARIES: record.release_id ? JSON.stringify(record.summaries) : env.RELEASE_SUMMARIES },
     }));
 }
 
@@ -102,7 +103,7 @@ function upload(env, files) {
     const tag = 'g7615av5-' + mode + '-' + build_run_id;
     const record = { mode, commit, build_run_id, tag, files, asset_ids: {} };
     const releases = history(record, github);
-    const { title, notes } = render(env, record, releases);
+    const { title, notes, summaries } = render(env, record, releases);
     const meta = { name: title, tag_name: tag, target_commitish: commit, draft: true };
     const prior = releases.filter(r => r.tag_name === tag);
     assert.ok(prior.length <= 1, 'duplicate tag');
@@ -134,7 +135,7 @@ function upload(env, files) {
     verifyRelease(saved, record, true);
     const result = github(path, { ...meta, body: notes });
     verifyRelease(result, record, true);
-    return { id, tag_name: tag, html_url: result.html_url, asset_ids: record.asset_ids };
+    return { id, tag_name: tag, html_url: result.html_url, asset_ids: record.asset_ids, summaries };
 }
 
 function draft(env, send = upload) {
@@ -144,10 +145,10 @@ function draft(env, send = upload) {
     assert.match(env.ARTIFACT_ID, number);
     const info = packageInfo('tmp/release/', mode, commit, Buffer.from(lock, 'base64').toString('utf8'));
     assert.equal(info.files.SHA256SUMS.sha256, env.EXPECTED);
-    const { id: release_id, tag_name: tag, html_url, asset_ids } = send(env, info.files);
+    const { id: release_id, tag_name: tag, html_url, asset_ids, summaries } = send(env, info.files);
     assert.equal(tag, 'g7615av5-' + mode + '-' + id);
     assert.match(String(release_id), number);
-    const record = { schema: 1, mode, source, commit, lock, ...info, release_id, tag, asset_ids,
+    const record = { schema: 1, mode, source, commit, lock, ...info, release_id, tag, asset_ids, summaries,
         build_run_id: id, build_attempt: env.GITHUB_RUN_ATTEMPT, artifact_id: env.ARTIFACT_ID };
     fs.writeFileSync('tmp/build-record.json', JSON.stringify(record, null, 2) + '\n', { flag: 'wx' });
     fs.appendFileSync(env.GITHUB_STEP_SUMMARY, '[待验收草稿](' + html_url + ') · Run ID ' + id + '\n');
@@ -279,6 +280,20 @@ if (require.main === module) {
     switch (process.argv[2]) {
     case 'find-package': findPackage(env); break;
     case 'reuse-package': reusePackage(env); break;
+    case 'summarize': {
+        trusted(env);
+        const repository = github('');
+        assert.ok(repository.visibility === 'public' && repository.owner.type === 'User' &&
+            repository.owner.id === 129175235 && repository.id === 1519429700);
+        const { MODE: mode, GITHUB_RUN_ID: build_run_id } = env;
+        recordName(mode, env.SOURCE, env.GITHUB_EVENT_NAME);
+        const { summarize } = require('./copilot-summary.cjs');
+        const versions = parseLock(fs.readFileSync('versions.toml', 'utf8'));
+        const releases = history({ mode, build_run_id }, github);
+        const result = summarize(mode, build_run_id, versions, releases);
+        fs.appendFileSync(env.GITHUB_OUTPUT, 'summaries=' + JSON.stringify(result) + '\n');
+        break;
+    }
     case 'draft': draft(env); break;
     case 'select': {
         const pin = select(env);
@@ -287,6 +302,6 @@ if (require.main === module) {
         break;
     }
     case 'publish': publish(env); break;
-    default: throw new Error('expected find-package, reuse-package, draft, select or publish');
+    default: throw new Error('expected find-package, reuse-package, summarize, draft, select or publish');
     }
 }
