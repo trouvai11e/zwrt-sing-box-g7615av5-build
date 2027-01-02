@@ -43,11 +43,12 @@ test('the monitor preserves the exit status and stops a simulated full job', () 
     const dir = fs.mkdtempSync(process.cwd() + '/tmp/runner-');
     fs.mkdirSync(dir + '/ci');
     fs.writeFileSync(dir + '/ci/build.sh', 'test "$1" = full || exit 2\necho started\n' +
-        'if [ "$CASE" = low ]; then sleep 20; fi\nexit "$CASE"\n');
+        'if [ "$CASE" = low ]; then (trap "" TERM; exec sleep 10) & wait; fi\nexit "$CASE"\n');
     const preload = dir + '/fixture.cjs';
     fs.writeFileSync(preload, `
         let first = true;
         require('node:fs').statfsSync = () => {
+            if (!first && process.env.CASE === '1') throw new Error('sampling failed');
             const free = first || process.env.CASE !== 'low' ? 40 : 1;
             first = false;
             return { bavail: free, bsize: 1024 ** 3 };
@@ -57,11 +58,16 @@ test('the monitor preserves the exit status and stops a simulated full job', () 
     `);
     for (const scenario of ['0', '1', 'low']) {
         const result = spawnSync(process.execPath, ['-r', preload, require.resolve('../ci/runner.cjs'), 'build'], {
-            cwd: dir, encoding: 'utf8', timeout: 15000,
+            cwd: dir, encoding: 'utf8', timeout: 4000,
             env: { ...process.env, RUNNER_TEMP: dir, CASE: scenario },
         });
+        assert.ifError(result.error);
         assert.equal(result.status, scenario === '0' ? 0 : 1, result.stderr);
         assert.match(result.stdout, /started/);
+        if (scenario === '1') {
+            assert.match(result.stderr, /sampling failed/);
+            assert.match(result.stderr, /firmware build failed/);
+        }
         if (scenario === 'low') assert.match(result.stderr, /less than 2 GiB/);
     }
 });
