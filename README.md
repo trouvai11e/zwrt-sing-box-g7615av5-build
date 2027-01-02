@@ -78,7 +78,7 @@ nft list chain inet fw4 sb_dashboard_guard
 
 确认配置检查成功。核对防火墙输出中允许的源网段、目标地址和末尾的 `tcp dport 9095 drop` 规则，再运行 `/etc/init.d/sb-native restart`。
 
-面板默认地址为 `http://192.168.10.1:9095/dashboard/`，改过 LAN 地址时替换其中的 IP。只在受信任的管理网络访问面板，不要把密钥放进网址。
+面板默认地址为 `http://192.168.10.1:9095/dashboard/`。若在 API 服务上启用了 TLS，使用 `https://`。改过 LAN 地址时替换其中的 IP。只在受信任的管理网络访问面板，不要把密钥放进网址。
 
 ### 连接异常时
 
@@ -96,13 +96,16 @@ nft list chain inet fw4 sb_dashboard_guard
 
 - Shadowsocks 和 Shadowsocks 2022 的 TCP 出站连接使用受支持的 AES-GCM 算法时，可在握手后批量处理数据。
 - 兼容的 Go TLS 连接协商到 TLS 1.3 和 AES-GCM 后，可尝试用 Linux kTLS 发送数据。
+- 代理拨号器可按内层流量的协议或端口给外层连接设置 DSCP，供 SQM 分类使用。
 - Linux TUN 根据协议栈和 MTU 决定是否启用分段卸载（GSO）。程序还会根据系统内存设置 Go 垃圾回收和内存软上限的默认值，显式配置和环境变量优先。
 
-[NNP 适配补丁](patches/sing-box/0002-zwrt-nnp.patch)允许原生服务通过 `/dev/nnp` 提交符合条件的公网直连地址。若已检查的路由规则还依赖来源、端口或域名，sing-box 会跳过按目的 IP 缓存直连结果。
-
-仓库基线中的 ZWRT 驱动通过 [`DIRECT_BATCH` 接收地址](https://github.com/fxfall/ZWRT/blob/f22099acd62d6c5f49d6ad6ffd9b17e37de28762/package/kernel/nnp/src/nnp_ctl_cdev.c#L2546-L2573)，在[收包时统计地址表命中次数](https://github.com/fxfall/ZWRT/blob/f22099acd62d6c5f49d6ad6ffd9b17e37de28762/package/kernel/nnp/src/nnp_ctl_cdev.c#L2736-L2761)。提交成功或计数增加都不能证明数据包已由硬件转发。
-
 如需验证，按[实机记录](docs/operations.md#实机记录)对比同一线路和配置下的吞吐量、CPU 占用及驱动计数。已启用本机 Clash 诊断接口时，可用[诊断脚本](tests/check-zxsec.sh)比较测试流量前后的 `/zxsec` 快照。诊断接口只允许 `127.0.0.1:9090`，密钥须与面板 API 的密钥不同。
+
+### 让 ZWRT 转发指定的直连流量
+
+特制版已移除 NNP Direct，不再将直连地址写入驱动。sing-box 选择 `direct` 时，连接仍可能由它处理。若某个真实 IP 始终允许直连，可以[在 TUN 接管前排除这个地址](docs/operations.md#可选的直连地址排除)。符合条件的连接由 ZWRT 转发，可使用 NNP 硬件卸载。固件不预设排除名单。需要按域名分流时，保留原规则。
+
+地址排除不依赖 NFQUEUE。正式固件为 `bypass` 动作选用了 NFQUEUE 模块，独立程序不包含内核模块。保留配置升级时，若已有 `bypass` 规则，请[复核预匹配和实际出站](docs/operations.md#检查-nfqueue-预匹配)。
 
 ## 自行构建
 
