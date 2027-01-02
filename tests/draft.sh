@@ -8,9 +8,24 @@ export GITHUB_RUN_ID=123 GITHUB_RUN_NUMBER=7 GITHUB_REPOSITORY=trouvai11e/zwrt-s
 unset GH_TOKEN GITHUB_TOKEN
 git init -q -b main "$work/source"
 cd "$work/source"
-commit() { git -c user.name=Fixture -c user.email=test@example.invalid commit --no-gpg-sign -q --allow-empty -m "$1"; }
+git config user.name Fixture
+git config user.email test@example.invalid
+commit() { git commit --no-gpg-sign -q --allow-empty -m "$1"; }
 commit 'docs: 上一版本'
+git switch -qc candidate
+commit 'chore: 候选版本'
 git tag g7615av5-full-80
+git switch -q main
+git merge --no-ff -qm 'chore: 合并候选版本' candidate
+merge=$(git rev-parse HEAD)
+git switch -qc next
+commit 'chore: 下一候选版本'
+git tag g7615av5-full-85
+git switch -q main
+touch changed
+git add changed
+commit 'fix: 主线变更'
+git merge --no-ff -qm 'chore: 合并含额外变更' next
 commit 'fix: 修复无线初始化'
 GITHUB_SHA=$(git rev-parse HEAD)
 export GITHUB_SHA
@@ -89,9 +104,13 @@ for MODE in sing-box full; do
   jq '.versions.sing_box.version="2.5.18"' "$dir/build-info.json" >"$work/mismatch-$MODE/build-info.json"
   if (cd "$work/mismatch-$MODE" && node "$root/ci/release-notes.cjs" "$work/source" <<<'[]' 2>/dev/null); then exit 1; fi
   if [[ $MODE == full ]]; then
-    jq -e '(.name|startswith("ZWRT G7615AV5")) and
+    jq -e --arg range "/compare/$merge...$GITHUB_SHA" '(.name|startswith("ZWRT G7615AV5")) and
       (.body|contains("r42-") and contains("Trouvai11e") and contains("非商业") and
-      contains("g7615av5-full-80") and (contains("上一版本")|not))' "$FAKE_DB" >/dev/null
+      contains("g7615av5-full-80") and contains($range) and (contains("合并候选版本")|not) and
+      (contains("上一版本")|not))' "$FAKE_DB" >/dev/null
+    (cd "$dir" && node "$root/ci/release-notes.cjs" "$work/source" \
+      <<<'[{"tag_name":"g7615av5-full-85","draft":false,"prerelease":false,"published_at":"2026-12-31"}]') \
+      | jq -e '.notes|contains("合并含额外变更") and contains("/compare/g7615av5-full-85...")' >/dev/null
     git tag g7615av5-full-90
     (cd "$dir" && node "$root/ci/release-notes.cjs" "$work/source" \
       <<<'[{"tag_name":"g7615av5-full-90","draft":false,"prerelease":false,"published_at":"2026-12-31"}]') \
