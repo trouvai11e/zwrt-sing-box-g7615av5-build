@@ -139,6 +139,24 @@ fn system_release(text: &str, revision: &str) -> Result<String> {
     Ok(release.to_owned())
 }
 
+fn check_fwupdate(root: &Path, config: &str) -> Result<()> {
+    let path = "usr/sbin/fwupdate";
+    if !root.join(path).try_exists()? {
+        ensure!(
+            !config
+                .lines()
+                .any(|line| line == "CONFIG_PACKAGE_luci-app-fwupdate=y"),
+            "missing {path}"
+        );
+        return Ok(());
+    }
+    contains(root, path, "trouvai11e/zwrt-sing-box-g7615av5-build")?;
+    execute(
+        Command::new("bash").arg("tests/fwupdate.sh").arg(root),
+        "firmware release policy",
+    )
+}
+
 pub(crate) fn upgrade(
     f: &Path,
     tmp: &Path,
@@ -211,17 +229,7 @@ pub(crate) fn upgrade(
             == crate::firmware::build_tag()?,
         "wrong firmware release tag"
     );
-    if root.join("usr/sbin/fwupdate").exists() {
-        contains(
-            &root,
-            "usr/sbin/fwupdate",
-            "trouvai11e/zwrt-sing-box-g7615av5-build",
-        )?;
-        execute(
-            Command::new("bash").arg("tests/fwupdate.sh").arg(&root),
-            "firmware release policy",
-        )?;
-    }
+    check_fwupdate(&root, &fs::read_to_string(tree.join(".config"))?)?;
     let real = "/usr/libexec/sing-box-zxsec/sing-box";
     let bin = root.join(&real[1..]);
     ensure!(
@@ -321,6 +329,14 @@ fn console(list: &str) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn missing_fwupdate_requires_disabled_package() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        check_fwupdate(root.path(), "# CONFIG_PACKAGE_luci-app-fwupdate is not set")?;
+        assert!(check_fwupdate(root.path(), "CONFIG_PACKAGE_luci-app-fwupdate=y").is_err());
+        Ok(())
+    }
+
     #[test]
     fn check_revision_and_luci_description() {
         let text = "DISTRIB_RELEASE='25.12-SNAPSHOT'\nDISTRIB_REVISION='r42-0123456789'\nDISTRIB_DESCRIPTION='ZWRT 25.12-SNAPSHOT r42-0123456789'\n";
