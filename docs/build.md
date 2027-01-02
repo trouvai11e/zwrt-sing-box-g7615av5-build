@@ -32,6 +32,12 @@ cargo test --locked --bin zwrt-build tests::locked_sing_box_tag -- --exact --ign
 
 查询和验证只读，只有创建任务请求 `contents: write` 和 `pull-requests: write`。不需要个人令牌或 `actions: write`。基础验证不会试编产品或验证设备驱动，实际试编、合并和发布分别确认。
 
+### 主线构建草稿续传
+
+如果 `main` 上的 [G7615AV5](../.github/workflows/build.yml) 已完成编译，但草稿上传中断，请在原运行中选择 **Re-run failed jobs**。续传只支持复用原构建产物。脚本会清理同名的 `starter` 残留并重新上传，已完成的附件必须与原文件大小和摘要一致。
+
+不要选择 **Re-run all jobs**。重新编译的镜像摘要可能变化，续传会拒绝覆盖已有附件。需要重新编译时，请用 **Run workflow** 新建一次运行。
+
 ### 版本与构建信息
 
 程序版本为 `X.Y.Z-zxsec-<本仓提交前12位>`。构建信息中 `versions.sing_box.commit` 指向上游源码，`commit` 指向本仓构建提交。Dashboard 和发布说明都核对完整程序版本。复用内核时请提供同次构建的附件，旧清单缺少版本字段会被拒绝。
