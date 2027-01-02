@@ -80,6 +80,7 @@ function fixture(plan) {
             assert.deepEqual(body, { ref: 'refs/heads/' + branch, sha: head });
             const ref = { ref: body.ref, object: { sha: head } };
             state.refs.push(ref);
+            if (state.advanceOnCreate) state.tip = head;
             return ref;
         }
         assert.equal(path, '/pulls');
@@ -138,6 +139,19 @@ test('roll back only our new, unclaimed ref on a late conflict', () => {
     assert.match(submit().message, /#11/);
     assert.deepEqual(state.writes, ['/git/trees', '/git/commits', '/git/refs', 'rollback']);
     assert.deepEqual(state.refs, []);
+});
+
+test('main advancing after ref creation rolls back only an unclaimed ref', () => {
+    for (const linked of [[], [{ number: 11 }]]) {
+        const { state, submit } = fixture(zw);
+        state.advanceOnCreate = true;
+        state.linked = linked;
+        assert.match(submit().message, /main 已前移/);
+        const writes = ['/git/trees', '/git/commits', '/git/refs'];
+        if (!linked.length) writes.push('rollback');
+        assert.deepEqual(state.writes, writes);
+        assert.equal(state.refs.length, linked.length);
+    }
 });
 
 test('never remove a branch associated with another PR or recovered from a previous run', () => {

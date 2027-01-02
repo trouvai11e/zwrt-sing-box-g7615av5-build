@@ -1,6 +1,11 @@
 #!/usr/bin/env bash
 # Exercise the packaged ARM64 checker with synthetic GitHub data and no flashing.
 set -euo pipefail
+cli_only=false
+if [[ ${1:-} == --cli-only ]]; then
+    cli_only=true
+    shift
+fi
 root=$(realpath "$1")
 fw=${2:-$root/usr/sbin/fwupdate}
 work=$(mktemp -d "$PWD/tmp/fwupdate.XXXXXXXX")
@@ -84,6 +89,29 @@ wait_download() {
     echo "download did not reach $1 for $2" >&2
     return 1
 }
+check_cli_release_policy() {
+    cp "$work/valid" "$work/releases"
+    run check >/dev/null
+    run download "$first"
+    run verify "$first"
+    printf altered >"$work/state/firmware.bin"
+    reject verify "$first"
+    cp "$work/image" "$work/state/firmware.bin"
+    cp "$work/invalid" "$work/releases"
+    reject verify "$first"
+    reject download "$first"
+    cp "$work/valid" "$work/releases"
+    echo g7615av5-full-100 >"$work/tag"
+    run check | jq -e '.update=="current"' >/dev/null
+    reject download "$first"
+    echo g7615av5-full-101 >"$work/tag"
+    run check | jq -e '.update=="newer"' >/dev/null
+    reject download "$first"
+    echo zte,g7615av5-nowifi >"$work/board"
+    reject check
+    jq -e '.release==null and .error!=null' "$work/rejected" >/dev/null
+    echo 'PASS CLI release channel, board, version, asset, digest and withdrawal'
+}
 jq -n --arg sha "sha256:$sha" --arg repo "$repo" '
   def release($id):
     "g7615av5-full-\($id)" as $tag |
@@ -105,6 +133,11 @@ jq --arg sha "sha256:$sha" --arg repo "$repo" '
   . + [full(100),full(99)]' "$work/invalid" >"$work/valid"
 cp "$work/valid" "$work/releases"
 run check | jq -e '.update=="available" and .release.tag=="g7615av5-full-100"' >/dev/null
+
+if "$cli_only"; then
+    check_cli_release_policy
+    exit 0
+fi
 
 run status | jq -e '.download.state=="none"' >/dev/null
 touch "$work/slow"
@@ -184,24 +217,4 @@ wait_download installed g7615av5-full-101
 cmp "$work/image" "$work/installed"
 echo 'PASS confirmed upgrade survives stale download, cancellation and duplicate upgrade'
 
-cp "$work/valid" "$work/releases"
-run check >/dev/null
-run download "$first"
-run verify "$first"
-printf altered >"$work/state/firmware.bin"
-reject verify "$first"
-cp "$work/image" "$work/state/firmware.bin"
-cp "$work/invalid" "$work/releases"
-reject verify "$first"
-reject download "$first"
-cp "$work/valid" "$work/releases"
-echo g7615av5-full-100 >"$work/tag"
-run check | jq -e '.update=="current"' >/dev/null
-reject download "$first"
-echo g7615av5-full-101 >"$work/tag"
-run check | jq -e '.update=="newer"' >/dev/null
-reject download "$first"
-echo zte,g7615av5-nowifi >"$work/board"
-reject check
-jq -e '.release==null and .error!=null' "$work/rejected" >/dev/null
-echo 'PASS release channel, board, version, asset, digest, withdrawal and sysupgrade preflight'
+check_cli_release_policy

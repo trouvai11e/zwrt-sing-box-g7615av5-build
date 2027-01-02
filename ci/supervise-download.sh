@@ -20,14 +20,37 @@ cleanup() {
     exit 125
 }
 cancelled=0
+leftovers=0
 trap 'cancelled=1' INT TERM HUP
+trap 'leftovers=1' USR2
 setpriv --pdeathsig USR1 bash -s -- "$$" "$@" 3>&- <<'GROUP' &
     trap 'kill -KILL -- -$$' USR1
     trap 'sleep 0.5 & wait "$!"; kill -KILL -- -$$' TERM
-    [[ $PPID == "$1" ]] || exit 130
+    supervisor=$1
+    [[ $PPID == "$supervisor" ]] || exit 130
     shift
+    has_peers() {
+        local members scanner pid group state
+        members=$(printf '%s\n' "$BASHPID"; exec ps -eo pid=,pgid=,stat=) || return 0
+        {
+            read -r scanner
+            while read -r pid group state; do
+                if [[ $group == "$$" && $pid != "$$" && $pid != "$scanner" && $state != Z* ]]; then
+                    return 0
+                fi
+            done
+        } <<<"$members"
+        return 1
+    }
     make "$@" download &
     wait "$!"
+    rc=$?
+    if has_peers; then
+        # Keep the parent-death trap armed until the supervisor cleans the group.
+        kill -USR2 "$supervisor" 2>/dev/null || kill -KILL -- -$$
+        while :; do sleep 0.1 & wait "$!"; done
+    fi
+    exit "$rc"
 GROUP
 job=$!
 trap 'cleanup; exit 130' INT TERM HUP
@@ -36,6 +59,7 @@ if (( cancelled )); then cleanup; exit 130; fi
 read -r start _ < /proc/uptime || { cleanup; exit 125; }
 while kill -0 "$job" 2>/dev/null; do
     kill -0 "$owner" 2>/dev/null || { cleanup; exit 130; }
+    if (( leftovers )); then cleanup; exit 125; fi
     read -r now _ < /proc/uptime || { cleanup; exit 125; }
     if (( 10#${now/./} - 10#${start/./} >= limit )); then
         while read -r group pid name; do

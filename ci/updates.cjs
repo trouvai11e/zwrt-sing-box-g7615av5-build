@@ -58,9 +58,11 @@ function proposal(component, base, lock, target) {
     return { component, base, branch, old, content, title, body };
 }
 
-function available(plan, api) {
+function available(plan, api, { afterRef = false } = {}) {
     const { base, component, branch } = plan;
-    assert.equal(api('/git/ref/heads/main').object.sha, base, 'main advanced');
+    const tip = api('/git/ref/heads/main').object.sha;
+    if (afterRef && tip !== base) return 'main 已前移，当前升级基准已过期。';
+    assert.equal(tip, base, 'main advanced');
     for (let page = 1; ; page++) {
         const pulls = api('/pulls?state=open&base=main&per_page=30&page=' + page);
         const existing = pulls.find(p => p.head.repo?.full_name === repo &&
@@ -115,7 +117,7 @@ function open(plan, api = github, create = post, rollback = rollbackBranch) {
         assert.equal(create('/git/refs', { ref, sha: head }).object.sha, head);
     }
     assert.equal(api('/git/ref/heads/' + branch).object.sha, head, 'upgrade branch moved');
-    const conflict = available(plan, api);
+    const conflict = available(plan, api, { afterRef: true });
     if (conflict) {
         const source = encodeURIComponent(repo.split('/')[0] + ':' + branch);
         if (existing || api('/pulls?state=all&head=' + source + '&per_page=1').length !== 0) {

@@ -49,7 +49,7 @@ Prism 的动态直连集合按目的 IP 匹配。若命中规则或之前检查�
 | 完整固件 | ZWRT G7615AV5 · 2027.01.01 · sing-box v1.14.13 · Build 1 | `g7615av5-full-<GITHUB_RUN_ID>` |
 | 独立内核 | sing-box v1.14.13 ZXSEC · ARM64 · 2027.01.01 · Build 2 | `g7615av5-sing-box-<GITHUB_RUN_ID>` |
 
-草稿标题采用创建时的北京时间。运行 `Publish Candidate` 正式发布时，工作流会按发布当天的北京时间重新生成标题。Build 和 Tag 分别沿用原构建工作流的运行序号 `GITHUB_RUN_NUMBER` 和运行 ID `GITHUB_RUN_ID`。重跑同一次工作流沿用原 Tag，新触发一次会获得新 Tag。
+创建草稿和成功续传时，标题日期按当次执行的北京时间计算。运行 `Publish Candidate` 正式发布时，工作流会按发布当天的北京时间重新生成标题。Build 和 Tag 分别沿用原构建工作流的运行序号 `GITHUB_RUN_NUMBER` 和运行 ID `GITHUB_RUN_ID`。重跑同一次工作流沿用原 Tag，新触发一次会获得新 Tag。
 
 [中文发布说明](ci/release-notes.cjs) 从已验收的 `build-info.json` 读取组件版本，附上构建记录和源码链接。按同一模式的上一个正式版列出最近 12 条主线提交及完整比较链接。首次发布附提交历史，完整固件另含迁移、无线初始化、已知限制和微码许可说明。仅普通主分支构建可在核对附件和说明后手动点击 **Publish release**。
 

@@ -196,6 +196,64 @@ mod tests {
     }
 
     #[test]
+    fn killing_supervisor_after_make_exits_stops_download_writers() -> Result<()> {
+        use std::{path::PathBuf, thread::sleep, time::Instant};
+
+        let dir = tempfile::tempdir()?;
+        let script = r#"
+            printf '%s\n' "$$" > make.pid
+            printf '%s\n' "$PPID" > guard.pid
+            (echo ready; for _ in {1..100}; do
+                if [[ -e release-writer ]]; then sleep 0.2; touch leaked; exit; fi
+                sleep 0.05
+            done) &
+            for _ in {1..100}; do
+                [[ ! -e exit-make ]] || exit 0
+                sleep 0.05
+            done
+            exit 1
+        "#;
+        let mut child = supervisor(dir.path(), script)?
+            .stdout(Stdio::piped())
+            .spawn()?;
+        let mut events = BufReader::new(child.stdout.take().unwrap()).lines();
+        assert_eq!(events.next().transpose()?.as_deref(), Some("ready"));
+        assert!(
+            Command::new("kill")
+                .args(["-STOP", &child.id().to_string()])
+                .status()?
+                .success()
+        );
+        let pid = |name| -> Result<PathBuf> {
+            let id = fs::read_to_string(dir.path().join(name))?;
+            Ok(Path::new("/proc").join(id.trim()))
+        };
+        let make = pid("make.pid")?;
+        let guard = pid("guard.pid")?;
+        fs::write(dir.path().join("exit-make"), [])?;
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while (make.exists() || guard.exists()) && Instant::now() < deadline {
+            sleep(Duration::from_millis(10));
+        }
+        let make_exited = !make.exists();
+        child.kill()?;
+        child.wait()?;
+        fs::write(dir.path().join("release-writer"), [])?;
+        for line in events {
+            line?;
+        }
+        assert!(
+            make_exited,
+            "make was still running when the supervisor was killed"
+        );
+        assert!(
+            !dir.path().join("leaked").exists(),
+            "a descendant wrote after make and its supervisor exited"
+        );
+        Ok(())
+    }
+
+    #[test]
     fn make_failures_preserve_exit_codes() -> Result<()> {
         let dir = tempfile::tempdir()?;
         for code in [2, 124, 125, 126, 127, 130, 137] {
@@ -205,6 +263,15 @@ mod tests {
             assert_eq!(output.status.code(), Some(code));
             assert_eq!(output.stderr, b"make\n");
         }
+        Ok(())
+    }
+
+    #[test]
+    fn make_exiting_with_live_descendants_is_a_cleanup_failure() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let output = supervisor(dir.path(), "sleep 10 & exit 0")?.output()?;
+        assert_eq!(output.status.code(), Some(125));
+        assert!(output.stderr.is_empty());
         Ok(())
     }
 

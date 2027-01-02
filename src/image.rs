@@ -139,22 +139,38 @@ fn system_release(text: &str, revision: &str) -> Result<String> {
     Ok(release.to_owned())
 }
 
-fn check_fwupdate(root: &Path, config: &str) -> Result<()> {
+fn fwupdate_has_rpc(root: &Path, config: &str) -> Result<Option<bool>> {
     let path = "usr/sbin/fwupdate";
+    let rpc = "usr/libexec/rpcd/luci.fwupdate";
+    let luci_enabled = config
+        .lines()
+        .any(|line| line == "CONFIG_PACKAGE_luci-app-fwupdate=y");
     if !root.join(path).try_exists()? {
         ensure!(
-            !config
-                .lines()
-                .any(|line| line == "CONFIG_PACKAGE_luci-app-fwupdate=y"),
+            !luci_enabled
+                && !config
+                    .lines()
+                    .any(|line| line == "CONFIG_PACKAGE_fwupdate=y"),
             "missing {path}"
         );
-        return Ok(());
+        return Ok(None);
     }
     contains(root, path, "trouvai11e/zwrt-sing-box-g7615av5-build")?;
-    execute(
-        Command::new("bash").arg("tests/fwupdate.sh").arg(root),
-        "firmware release policy",
-    )
+    let has_rpc = root.join(rpc).is_file();
+    ensure!(!luci_enabled || has_rpc, "missing {rpc}");
+    Ok(Some(has_rpc))
+}
+
+fn check_fwupdate(root: &Path, config: &str) -> Result<()> {
+    let Some(has_rpc) = fwupdate_has_rpc(root, config)? else {
+        return Ok(());
+    };
+    let mut command = Command::new("bash");
+    command.arg("tests/fwupdate.sh");
+    if !has_rpc {
+        command.arg("--cli-only");
+    }
+    execute(command.arg(root), "firmware release policy")
 }
 
 pub(crate) fn upgrade(
@@ -330,10 +346,36 @@ fn console(list: &str) -> Result<()> {
 mod tests {
     use super::*;
     #[test]
-    fn missing_fwupdate_requires_disabled_package() -> Result<()> {
+    fn fwupdate_verifies_selected_packages() -> Result<()> {
         let root = tempfile::tempdir()?;
-        check_fwupdate(root.path(), "# CONFIG_PACKAGE_luci-app-fwupdate is not set")?;
-        assert!(check_fwupdate(root.path(), "CONFIG_PACKAGE_luci-app-fwupdate=y").is_err());
+        let root = root.path();
+        let cli = "CONFIG_PACKAGE_fwupdate=y";
+        let luci = "CONFIG_PACKAGE_luci-app-fwupdate=y";
+        assert_eq!(
+            fwupdate_has_rpc(root, "# CONFIG_PACKAGE_fwupdate is not set")?,
+            None
+        );
+        for config in [cli, luci] {
+            assert_eq!(
+                fwupdate_has_rpc(root, config).unwrap_err().to_string(),
+                "missing usr/sbin/fwupdate"
+            );
+        }
+        fs::create_dir_all(root.join("usr/sbin"))?;
+        fs::write(root.join("usr/sbin/fwupdate"), "wrong source")?;
+        assert!(fwupdate_has_rpc(root, cli).is_err());
+        fs::write(
+            root.join("usr/sbin/fwupdate"),
+            "trouvai11e/zwrt-sing-box-g7615av5-build",
+        )?;
+        assert_eq!(fwupdate_has_rpc(root, cli)?, Some(false));
+        assert_eq!(
+            fwupdate_has_rpc(root, luci).unwrap_err().to_string(),
+            "missing usr/libexec/rpcd/luci.fwupdate"
+        );
+        fs::create_dir_all(root.join("usr/libexec/rpcd"))?;
+        fs::write(root.join("usr/libexec/rpcd/luci.fwupdate"), "")?;
+        assert_eq!(fwupdate_has_rpc(root, luci)?, Some(true));
         Ok(())
     }
 
