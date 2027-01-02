@@ -13,6 +13,78 @@ const sha = execFileSync('git', ['rev-parse', 'HEAD'], { encoding: 'utf8' }).tri
 const lock = fs.readFileSync('versions.toml');
 const digest = data => createHash('sha256').update(data).digest('hex');
 
+for (const [job, mode, sample] of [['core', 'sing-box', '13-core'], ['firmware', 'full', '14-full']]) {
+    test(job + ' reruns keep the original artifact for the same run', t => {
+        const root = process.cwd();
+        const script = require.resolve('../ci/release.cjs');
+        fs.mkdirSync('tmp', { recursive: true });
+        const work = fs.mkdtempSync(root + '/tmp/reuse-');
+        t.after(() => { process.chdir(root); fs.rmSync(work, { recursive: true }); });
+        process.chdir(work);
+
+        const id = 998;
+        const name = job + '-123';
+        const artifact = { id, name, digest: 'sha256:' + 'a'.repeat(64), expired: false,
+            workflow_run: { id: 123, head_sha: sha } };
+        const env = { ...process.env, PATH: work + ':' + process.env.PATH, GITHUB_REPOSITORY: repo,
+            GITHUB_SHA: sha, GITHUB_REF: 'refs/heads/main', GITHUB_RUN_ID: '123', GITHUB_RUN_ATTEMPT: '2',
+            PACKAGE_JOB: job, GITHUB_OUTPUT: 'output', ARTIFACT_ID: String(id) };
+        fs.writeFileSync('gh', '#!/bin/sh\nset -eu\n' +
+            'test "$#" = 2 && test "$1" = api && ' +
+            'test "$2" = "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/artifacts?name=$PACKAGE_JOB-$GITHUB_RUN_ID&per_page=100" || exit 1\n' +
+            'cat response.json\n', { mode: 0o755 });
+        function response(artifacts) {
+            fs.writeFileSync('response.json', JSON.stringify({ total_count: artifacts.length, artifacts }));
+        }
+        function run(command, attempt = '2') {
+            fs.writeFileSync('output', '');
+            execFileSync(process.execPath, [script, command], { env: { ...env, GITHUB_RUN_ATTEMPT: attempt } });
+            return fs.readFileSync('output', 'utf8');
+        }
+
+        response([]);
+        assert.equal(run('find-package'), '');
+        response([artifact]);
+        assert.equal(run('find-package'), 'artifact=998\n');
+        for (const bad of [[artifact, { ...artifact, id: 999 }], [{ ...artifact, expired: true }],
+            [{ ...artifact, workflow_run: { id: 456, head_sha: sha } }]]) {
+            response(bad);
+            assert.throws(() => run('find-package'));
+            assert.equal(fs.readFileSync('output', 'utf8'), '');
+        }
+
+        const dir = 'tmp/reused';
+        fs.mkdirSync('tmp');
+        fs.cpSync(root + '/spec/cases/' + sample + '.in/out', dir, { recursive: true });
+        const meta = dir + '/build-info.json';
+        const info = JSON.parse(fs.readFileSync(meta, 'utf8'));
+        fs.writeFileSync(meta, JSON.stringify({ ...info, commit: sha, versions: parseLock(lock.toString()) }));
+        const manifest = fs.readdirSync(dir).sort().filter(file => file !== 'SHA256SUMS')
+            .map(file => digest(fs.readFileSync(dir + '/' + file)) + '  ' + file + '\n').join('');
+        fs.writeFileSync(dir + '/SHA256SUMS', manifest);
+        fs.writeFileSync('versions.toml', lock);
+        const core = '/sing-box-linux-arm64-zxsec.gz';
+        if (mode === 'full') {
+            fs.mkdirSync('tmp/input');
+            fs.copyFileSync(dir + core, 'tmp/input' + core);
+        }
+        response([artifact]);
+        const outputs = 'artifact=998\nchecksum=' + digest(manifest) + '\n';
+        for (const attempt of ['2', '3']) {
+            assert.equal(run('find-package', attempt), 'artifact=998\n');
+            assert.equal(run('reuse-package', attempt), outputs);
+            assert.equal(fs.readFileSync(dir + '/SHA256SUMS', 'utf8'), manifest);
+        }
+        fs.writeFileSync('versions.toml', lock.toString().replace(/version = "[^"]+"/, 'version = "0.0.0"'));
+        assert.throws(() => run('reuse-package'));
+        assert.equal(fs.readFileSync('output', 'utf8'), '');
+        fs.writeFileSync('versions.toml', lock);
+        fs.appendFileSync(mode === 'full' ? 'tmp/input' + core : dir + core, 'unexpected bytes');
+        assert.throws(() => run('reuse-package'));
+        assert.equal(fs.readFileSync('output', 'utf8'), '');
+    });
+}
+
 for (const mode of ['full', 'sing-box']) test(mode + ' goes from a verified package to the original release', t => {
     const root = process.cwd();
     fs.mkdirSync('tmp', { recursive: true });

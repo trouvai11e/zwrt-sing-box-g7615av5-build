@@ -59,10 +59,25 @@ const tag = previousRelease();
 const previousVersions = tag && downloadVersions(tag);
 function changes() {
     const git = (...args) => execFileSync('git', args, { cwd: process.argv[2], env: { PATH: process.env.PATH }, encoding: 'utf8' }).trimEnd();
-    const range = tag ? 'refs/tags/' + tag + '..' + sha : sha;
+    let base = tag;
+    let range = sha;
+    if (tag) {
+        const ref = 'refs/tags/' + tag;
+        range = ref + '..' + sha;
+        const merges = git('log', '--first-parent', '--merges', '--reverse', '--no-show-signature', '--format=%H %P %T', range, '--');
+        if (merges) {
+            const [target, tree] = git('rev-parse', ref + '^{commit}', ref + '^{tree}').split('\n');
+            const match = merges.split('\n').map(line => line.split(' ')).find(
+                ([, , candidate, mergedTree, extra]) => candidate === target && mergedTree === tree && extra === undefined);
+            if (match) {
+                base = match[0];
+                range = base + '..' + sha;
+            }
+        }
+    }
     const history = git('log', '--first-parent', '--no-show-signature', '-13', '--format=%H %s', range, '--');
     const link = tag
-        ? `[与上一同类正式版 ${tag} 比较](${url}/compare/${tag}...${sha})`
+        ? `[与上一同类正式版 ${tag} 比较](${url}/compare/${base}...${sha})`
         : `首次发布此类构建。[查看提交历史](${url}/commits/${sha})`;
     const updates = [];
     if (previousVersions) {

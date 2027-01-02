@@ -73,9 +73,12 @@ jobs:
     if: needs.resolve.outputs.build == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 120
+    permissions: &package_permissions
+      contents: read
+      actions: read
     outputs: &package
-      checksum: ${{ steps.verify.outputs.checksum }}
-      artifact: ${{ steps.upload.outputs.artifact-id }}
+      checksum: ${{ steps.reuse.outputs.checksum || steps.verify.outputs.checksum }}
+      artifact: ${{ steps.reuse.outputs.artifact || steps.upload.outputs.artifact-id }}
     steps:
       - *checkout
       - &lock
@@ -88,17 +91,46 @@ jobs:
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
           printf '%s' "$LOCK" | base64 -d > versions.toml
           printf '%s  versions.toml\n' "$DIGEST" | sha256sum -c -
+      - &find_package
+        name: Find an existing artifact for this run
+        if: github.run_attempt != 1
+        id: existing
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PACKAGE_JOB: ${{ github.job }}
+        run: node ci/release.cjs find-package
+      - &download_package
+        name: Download the original artifact
+        if: steps.existing.outputs.artifact != ''
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          artifact-ids: ${{ steps.existing.outputs.artifact }}
+          merge-multiple: true
+          digest-mismatch: error
+          path: tmp/reused
+      - &reuse_package
+        name: Verify the original artifact and reuse its ID
+        if: steps.existing.outputs.artifact != ''
+        id: reuse
+        env:
+          PACKAGE_JOB: ${{ github.job }}
+          ARTIFACT_ID: ${{ steps.existing.outputs.artifact }}
+        run: node ci/release.cjs reuse-package
       - name: Prepare and validate tools
+        if: steps.existing.outputs.artifact == ''
         run: bash ci/host.sh core && bash ci/validate.sh
       - name: Build sing-box
+        if: steps.existing.outputs.artifact == ''
         id: build
         run: bash ci/build.sh sing-box
       - name: Verify sing-box
+        if: steps.existing.outputs.artifact == ''
         id: verify
         env:
           FOLDER: ${{ steps.build.outputs.folder }}
         run: bash ci/build.sh verify sing-box
       - name: Upload core artifact
+        if: steps.existing.outputs.artifact == ''
         id: upload
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -111,11 +143,15 @@ jobs:
     if: inputs.mode != 'sing-box' && needs.core.outputs.artifact != ''
     runs-on: ubuntu-24.04
     timeout-minutes: 360
+    permissions: *package_permissions
     outputs: *package
     steps:
       - *checkout
       - *lock
+      - *find_package
+      - *download_package
       - name: Prepare build host and check resources
+        if: steps.existing.outputs.artifact == ''
         run: |
           node ci/runner.cjs sample "Runner"
           bash ci/host.sh full
@@ -131,14 +167,16 @@ jobs:
         env:
           CORE_SUM: ${{ needs.core.outputs.checksum }}
         run: printf '%s  tmp/input/SHA256SUMS\n' "$CORE_SUM" | sha256sum -c -
+      - *reuse_package
       - name: Check disposable runner space before restoring caches
+        if: steps.existing.outputs.artifact == ''
         env:
           VISIBILITY: ${{ github.event.repository.visibility }}
           HOSTED: ${{ runner.environment }}
         run: node ci/runner.cjs prepare
       - name: Restore verified source archives
         id: dl
-        if: env.USE_CACHE == 'true'
+        if: steps.existing.outputs.artifact == '' && env.USE_CACHE == 'true'
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: tmp/verified-dl
@@ -148,23 +186,26 @@ jobs:
             zwrt-dl-v3-${{ runner.arch }}-
       - name: Restore compiler cache
         id: compiler
-        if: env.USE_CACHE == 'true'
+        if: steps.existing.outputs.artifact == '' && env.USE_CACHE == 'true'
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
         with:
           path: tmp/ccache
           key: zwrt-ccache-v3-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('versions.toml', 'configs/*', 'patches/zwrt/*', 'ci/host.sh') }}
       - name: Prepare working caches
+        if: steps.existing.outputs.artifact == ''
         run: |
           if [[ -d tmp/verified-dl ]]; then mv -T tmp/verified-dl tmp/dl; fi
           mkdir -p tmp/dl tmp/ccache
           CCACHE_DIR="$PWD/tmp/ccache" ccache -z
           node ci/runner.cjs capacity
       - name: Build and inspect rescue and sysupgrade images
+        if: steps.existing.outputs.artifact == ''
         id: build
         env:
           ZWRT_STAGE_SOURCES: ${{ env.USE_CACHE == 'true' && steps.dl.outputs.cache-primary-key != '' && steps.dl.outputs.cache-hit != 'true' }}
         run: node ci/runner.cjs build
       - name: Verify firmware artifacts and core identity
+        if: steps.existing.outputs.artifact == ''
         id: verify
         env:
           FOLDER: ${{ steps.build.outputs.folder }}
@@ -192,7 +233,7 @@ jobs:
           path: tmp/ccache
           key: ${{ steps.compiler.outputs.cache-primary-key }}
       - name: Report cache statistics and disk usage
-        if: ${{ !cancelled() && steps.source.outcome == 'success' }}
+        if: ${{ !cancelled() && steps.source.outcome == 'success' && steps.existing.outputs.artifact == '' }}
         env:
           DL_KEY: ${{ steps.dl.outputs.cache-matched-key }}
           CC_KEY: ${{ steps.compiler.outputs.cache-matched-key }}
@@ -213,6 +254,7 @@ jobs:
           } >> "$GITHUB_STEP_SUMMARY"
           node ci/runner.cjs report
       - name: Upload firmware artifacts
+        if: steps.existing.outputs.artifact == ''
         id: upload
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:

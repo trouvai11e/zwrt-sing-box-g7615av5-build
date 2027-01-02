@@ -9,6 +9,8 @@ const { parseLock, newer, ahead } = require('./upstream.cjs');
 const repo = 'trouvai11e/zwrt-sing-box-g7615av5-build';
 const number = /^[1-9]\d{0,14}$/;
 const digest = bytes => createHash('sha256').update(bytes).digest('hex');
+const coreFile = 'sing-box-linux-arm64-zxsec.gz';
+const packageModes = new Map([['core', 'sing-box'], ['firmware', 'full']]);
 function github(path, body, method = 'PATCH') {
     const args = ['api', 'repos/' + repo + path];
     if (body) args.push('--method', method, '--input', '-');
@@ -31,9 +33,8 @@ function recordName(mode, source, event) {
     return latest ? 'build-record' : 'manual-record';
 }
 
-function packageInfo(mode, commit, lock, expected) {
-    const dir = 'tmp/release/';
-    const names = ['build-info.json', 'sing-box-linux-arm64-zxsec.gz'];
+function packageInfo(dir, mode, commit, lock) {
+    const names = ['build-info.json', coreFile];
     if (mode === 'full') names.push('sysupgrade.bin', 'initramfs.itb', 'config.buildinfo');
     assert.deepEqual(fs.readdirSync(dir).sort(), [...names, 'SHA256SUMS'].sort());
     const files = {};
@@ -42,15 +43,49 @@ function packageInfo(mode, commit, lock, expected) {
         assert.ok(stat.isFile() && stat.size > 0);
         files[name] = { size: stat.size, sha256: digest(fs.readFileSync(dir + name)) };
     }
-    assert.equal(files.SHA256SUMS.sha256, expected);
     assert.equal(fs.readFileSync(dir + 'SHA256SUMS', 'utf8'),
         names.sort().map(name => files[name].sha256 + '  ' + name + '\n').join(''));
     const info = JSON.parse(fs.readFileSync(dir + 'build-info.json'));
+    assert.equal(info.schema, 1);
+    assert.equal(info.target, 'zte_g7615av5');
     assert.equal(info.commit, commit);
     assert.equal(info.mode, mode);
-    const versions = parseLock(Buffer.from(lock, 'base64').toString('utf8'));
+    const versions = parseLock(lock);
     assert.deepEqual(info.versions, versions, 'version lock mismatch');
     return { versions, files };
+}
+
+function findPackage(env) {
+    trusted(env);
+    assert.notEqual(env.GITHUB_RUN_ATTEMPT, '1');
+    assert.ok(packageModes.has(env.PACKAGE_JOB));
+    const name = env.PACKAGE_JOB + '-' + env.GITHUB_RUN_ID;
+    const { total_count, artifacts } = github('/actions/runs/' + env.GITHUB_RUN_ID +
+        '/artifacts?name=' + name + '&per_page=100');
+    assert.equal(artifacts.length, total_count);
+    assert.ok(artifacts.length <= 1, 'multiple artifacts named ' + name);
+    const [artifact] = artifacts;
+    if (!artifact) return;
+    assert.equal(artifact.name, name);
+    assert.equal(artifact.expired, false, 'artifact expired; start a new build run');
+    assert.equal(artifact.workflow_run.id, Number(env.GITHUB_RUN_ID));
+    assert.equal(artifact.workflow_run.head_sha, env.GITHUB_SHA);
+    assert.match(String(artifact.id), number);
+    assert.match(artifact.digest, /^sha256:[0-9a-f]{64}$/);
+    fs.appendFileSync(env.GITHUB_OUTPUT, 'artifact=' + artifact.id + '\n');
+}
+
+function reusePackage(env) {
+    trusted(env);
+    assert.notEqual(env.GITHUB_RUN_ATTEMPT, '1');
+    const mode = packageModes.get(env.PACKAGE_JOB);
+    assert.ok(mode);
+    assert.match(env.ARTIFACT_ID, number);
+    const { files } = packageInfo('tmp/reused/', mode, env.GITHUB_SHA, fs.readFileSync('versions.toml', 'utf8'));
+    if (mode === 'full') {
+        assert.equal(digest(fs.readFileSync('tmp/input/' + coreFile)), files[coreFile].sha256, 'core artifact mismatch');
+    }
+    fs.appendFileSync(env.GITHUB_OUTPUT, 'artifact=' + env.ARTIFACT_ID + '\nchecksum=' + files.SHA256SUMS.sha256 + '\n');
 }
 
 function render(env, record, run, releases) {
@@ -107,7 +142,8 @@ function draft(env, send = upload) {
     const { MODE: mode, SOURCE: source, GITHUB_SHA: commit, GITHUB_RUN_ID: id, LOCK: lock } = env;
     recordName(mode, source, env.GITHUB_EVENT_NAME);
     assert.match(env.ARTIFACT_ID, number);
-    const info = packageInfo(mode, commit, lock, env.EXPECTED);
+    const info = packageInfo('tmp/release/', mode, commit, Buffer.from(lock, 'base64').toString('utf8'));
+    assert.equal(info.files.SHA256SUMS.sha256, env.EXPECTED);
     const { id: release_id, tag_name: tag, html_url, asset_ids } = send(env, info.files);
     assert.equal(tag, 'g7615av5-' + mode + '-' + id);
     assert.match(String(release_id), number);
@@ -210,7 +246,8 @@ function publish(env, api = github) {
     assert.equal(record.tag, 'g7615av5-' + pin.mode + '-' + env.BUILD_ID);
     assert.match(String(record.release_id), number);
     const sum = record.files.SHA256SUMS.sha256;
-    assert.deepEqual(packageInfo(pin.mode, record.commit, record.lock, sum), { versions: record.versions, files: record.files });
+    const info = packageInfo('tmp/release/', pin.mode, record.commit, Buffer.from(record.lock, 'base64').toString('utf8'));
+    assert.deepEqual(info, { versions: record.versions, files: record.files });
     const releases = history(record, api);
     const { title, notes, previousVersions } = render(env, record, pin.number, releases);
     if (previousVersions) {
@@ -239,6 +276,8 @@ module.exports = { draft, select, publish };
 if (require.main === module) {
     const env = process.env;
     switch (process.argv[2]) {
+    case 'find-package': findPackage(env); break;
+    case 'reuse-package': reusePackage(env); break;
     case 'draft': draft(env); break;
     case 'select': {
         const pin = select(env);
@@ -247,6 +286,6 @@ if (require.main === module) {
         break;
     }
     case 'publish': publish(env); break;
-    default: throw new Error('expected draft, select or publish');
+    default: throw new Error('expected find-package, reuse-package, draft, select or publish');
     }
 }

@@ -14,6 +14,22 @@ git config user.email test@example.invalid
 commit() { git commit --no-gpg-sign -q --allow-empty -m "$1"; }
 commit 'docs: 上一版本'
 git tag g7615av5-full-80
+git switch -qc legacy-candidate
+echo candidate > candidate
+git add candidate
+commit 'chore: 上一正式版候选'
+git tag g7615av5-full-83
+git switch -q main
+git merge --no-ff -qm 'chore: 合并已发布的候选' legacy-candidate
+legacy_merge=$(git rev-parse HEAD)
+git switch -qc different-candidate
+commit 'chore: 带不同主线内容的候选'
+git tag g7615av5-full-84
+git switch -q main
+echo main > main
+git add main
+commit 'fix: 主线额外变更'
+git merge --no-ff -qm 'chore: 合并含额外变更的候选' different-candidate
 commit 'fix: 修复无线初始化'
 GITHUB_SHA=$(git rev-parse HEAD)
 export GITHUB_SHA
@@ -106,13 +122,13 @@ for MODE in sing-box full; do
   if draft; then exit 1; fi
   jq -e '.draft and (.assets|length==2) and .assets[0].state=="uploaded" and .assets[1].state=="starter"' "$FAKE_DB" >/dev/null
   FAIL_FILE=''
-  FAIL_ONCE=SHA256SUMS draft || { cat "$work/log"; exit 1; }
+  FAIL_ONCE=SHA256SUMS GITHUB_RUN_ATTEMPT=2 draft || { cat "$work/log"; exit 1; }
   test -e "$FAKE_DB.once"
   jq '.name="stale draft"' "$FAKE_DB" > "$work/stale"
   mv "$work/stale" "$FAKE_DB"
-  draft
+  GITHUB_RUN_ATTEMPT=3 draft
   jq -e --arg tag "g7615av5-$MODE-123" --argjson n "$count" '
-    .release_id==42 and .tag==$tag and
+    .release_id==42 and .tag==$tag and .build_run_id=="123" and .build_attempt=="3" and .artifact_id=="99" and
     (.asset_ids|length==$n) and .asset_ids["build-info.json"]==100' "$work/result" >/dev/null
   jq -e --argjson n "$count" '.draft and .html_url=="local-draft" and (.assets|length==$n)' "$FAKE_DB" >/dev/null
   jq -e --arg version "$version" '(.name|contains("v"+$version) and endswith("Build 7") and test("[0-9]{4}\\.[0-9]{2}\\.[0-9]{2}"))
@@ -125,10 +141,15 @@ for MODE in sing-box full; do
       (.body|contains("r42-") and contains("Trouvai11e") and contains("非商业") and
       contains($range) and contains("SagerNet/sing-box/compare/") and (contains("上一版本")|not))' "$FAKE_DB" >/dev/null
     notes() {
-      git tag "g7615av5-full-$1"
       jq -nc --arg tag "g7615av5-full-$1" '[{tag_name:$tag,draft:false,prerelease:false,published_at:"2026-12-31"}]' |
         (cd "$dir" && node "$root/ci/release-notes.cjs" "$work/source")
     }
+    notes 83 | jq -e --arg range "/compare/$legacy_merge...$GITHUB_SHA" '
+      .notes | contains($range) and contains("修复无线初始化") and
+      (contains("合并已发布的候选")|not)' >/dev/null
+    notes 84 | jq -e '.notes | contains("/compare/g7615av5-full-84...") and
+      contains("主线额外变更") and contains("合并含额外变更的候选")' >/dev/null
+    for id in 85 90 95; do git tag "g7615av5-full-$id"; done
     notes 85 | jq -e '.notes|contains("/compare/g7615av5-full-85...")' >/dev/null
     notes 90 | jq -e --arg head "$GITHUB_SHA" '.notes|contains("没有新增提交") and
       contains("SagerNet/sing-box/compare/"+("a"*40)+"..."+$head) and
