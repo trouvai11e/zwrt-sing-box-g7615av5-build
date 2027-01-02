@@ -183,7 +183,8 @@ pub(crate) fn prepare(
     execute(
         Command::new("timeout")
             .args(["90", "sh", "tests/smoke-zxsec.sh"])
-            .arg(&bin),
+            .arg(&bin)
+            .arg(&version),
         "ARM64 smoke tests",
     )?;
     execute(
