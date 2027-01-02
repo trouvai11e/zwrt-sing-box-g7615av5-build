@@ -76,16 +76,18 @@ async function build() {
         detached: true, stdio: 'inherit', env: { ...process.env, ZWRT_SAMPLE_STAGES: '1' },
     });
     let warned = false;
-    let stopped = false;
+    let killTimer;
     function signal(name) {
-        try { process.kill(-child.pid, name); }
-        catch (error) { if (error.code !== 'ESRCH') throw error; }
+        try { return process.kill(-child.pid, name); }
+        catch (error) {
+            if (error.code !== 'ESRCH') console.error('::error::' + error.message);
+            return false;
+        }
     }
     function stop() {
-        if (stopped || !child.pid) return;
-        stopped = true;
+        if (killTimer || !child.pid) return;
         signal('SIGTERM');
-        setTimeout(() => signal('SIGKILL'), 5000);
+        killTimer = setTimeout(() => signal('SIGKILL'), 5000).unref();
     }
     process.once('SIGTERM', stop);
     process.once('SIGINT', stop);
@@ -102,10 +104,15 @@ async function build() {
     }, 10000);
     try {
         const [code] = await once(child, 'exit');
-        if (stopped || code !== 0) throw new Error('firmware build failed or stopped');
+        if (killTimer || code !== 0) throw new Error('firmware build failed or stopped');
     } finally {
         clearInterval(timer);
-        sample('Build finished');
+        clearTimeout(killTimer);
+        process.off('SIGTERM', stop);
+        process.off('SIGINT', stop);
+        if (killTimer && signal(0)) signal('SIGKILL');
+        try { sample('Build finished'); }
+        catch (err) { console.warn('::warning::' + err.message); }
     }
 }
 
