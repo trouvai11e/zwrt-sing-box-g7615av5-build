@@ -16,6 +16,8 @@ set -eu
 while [ "$1" != -o ]; do shift; done
 case "$3" in
     'https://api.github.com/repos/trouvai11e/zwrt-sing-box-g7615av5-build/releases?per_page=100')
+        trap 'touch "$work/terminated"; exit 143' TERM
+        if [ -f "$work/slow" ]; then touch "$work/started"; fi
         while [ -f "$work/slow" ]; do sleep 0.1; done
         cp "$work/releases" "$2" ;;
     https://github.com/trouvai11e/zwrt-sing-box-g7615av5-build/releases/download/g7615av5-full-10[01]/sysupgrade.bin)
@@ -47,7 +49,12 @@ cat >"$work/jsonfilter" <<'MOCK'
 #!/bin/sh
 exec jq -r "${2#@}"
 MOCK
-chmod +x "$work/curl" "$work/sysupgrade" "$FWUPDATE" "$work/jsonfilter"
+cat >"$work/kill" <<'MOCK'
+#!/bin/sh
+[ "$1" != -- ] || exit 1
+exec qemu-aarch64 -L "$root" "$root/bin/kill" "$@"
+MOCK
+chmod +x "$work/kill" "$work/curl" "$work/sysupgrade" "$FWUPDATE" "$work/jsonfilter"
 sed -e "s|/tmp/fwupdate|$work/state|g" -e "s|/tmp/sysinfo/board_name|$work/board|g" \
     -e "s|/usr/share/g7615av5/build-tag|$work/tag|g" -e "s|/sbin/sysupgrade|$work/sysupgrade|g" \
     -e "s|'curl'|'$work/curl'|g" "$fw" >"$work/check.uc"
@@ -57,6 +64,14 @@ rpc() {
         PATH="$work:$PATH" sh "$root/usr/libexec/rpcd/luci.fwupdate" call "$1"
 }
 reject() { if run "$@" >"$work/rejected" 2>&1; then echo "unexpected success $*"; exit 1; fi; }
+wait_marker() {
+    for _ in {1..50}; do
+        [ -e "$work/$1" ] && return 0
+        sleep 0.1
+    done
+    echo "timed out waiting for $1" >&2
+    return 1
+}
 wait_download() {
     for _ in {1..50}; do
         if rpc status '' | jq -e --arg state "$1" --arg tag "$2" '
@@ -95,7 +110,10 @@ run status | jq -e '.download.state=="none"' >/dev/null
 touch "$work/slow"
 trap 'if [ -f "$work/slow" ]; then mv "$work/slow" "$work/slow.done"; fi' EXIT
 rpc download "$first" | jq -e '.download.state=="checking"' >/dev/null
+wait_marker started
 rpc cancel '' | jq -e '.result==0' >/dev/null
+wait_marker terminated
+echo 'PASS cancel terminates curl'
 run status | jq -e '.download.state=="none"' >/dev/null
 reject download
 run status | jq -e '.download.state=="failed"' >/dev/null
@@ -152,11 +170,7 @@ touch "$work/slow"
 rpc download "$second" | jq -e '.download.state=="checking"' >/dev/null
 rpc cancel '' >"$work/cancel-result" &
 cancel_pid=$!
-for _ in {1..50}; do
-    [ -e "$work/cancelling" ] && break
-    sleep 0.1
-done
-test -e "$work/cancelling"
+wait_marker cancelling
 mv "$work/slow" "$work/slow.done"
 wait_download ready g7615av5-full-101
 rpc upgrade "$second" | jq -e '.result==0' >/dev/null
