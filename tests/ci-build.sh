@@ -1,8 +1,10 @@
 #!/usr/bin/env bash
 set -euo pipefail
 script=$PWD/ci/build.sh
+host=$PWD/ci/host.sh
 mkdir -p tmp
 work=$(mktemp -d "$PWD/tmp/ci-build.XXXXXXXX")
+trap 'rm -rf -- "$work"' EXIT
 cd "$work"
 export PATH="$work:$PATH" GITHUB_OUTPUT="$work/output" GITHUB_STEP_SUMMARY="$work/summary"
 export GITHUB_SHA=123456789abc0000000000000000000000000000
@@ -19,6 +21,19 @@ cat > target/release/zwrt-build <<'EOF'
 [[ $* == "verify $mode $FOLDER" && $FOLDER == "$current" ]]
 EOF
 chmod +x cargo target/release/zwrt-build
+expect_usage() {
+    local status=0
+    bash "$@" || status=$?
+    [[ $status == 2 ]]
+}
+expect_usage "$host"
+expect_usage "$script"
+expect_usage "$script" verify
+FOLDER='' expect_usage "$script" verify full
+GITHUB_SHA='' expect_usage "$script" sing-box
+GITHUB_OUTPUT='' expect_usage "$script" sing-box
+GITHUB_STEP_SUMMARY='' expect_usage "$script" full
+
 core=sing-box-linux-arm64-zxsec.gz
 echo core > "tmp/input/$core"
 for mode in sing-box full; do
