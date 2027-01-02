@@ -265,9 +265,13 @@ mod tests {
 
     #[test]
     fn timeout_stops_descendant_before_retry() -> Result<()> {
-        let task = "if test '$(V)' = s; then sleep 0.3; test ! -e leaked; else (sleep 0.45; touch leaked) & wait; fi";
+        let task = concat!(
+            "if test '$(V)' = s; then ",
+            r#"test -s writer.pid && ! kill -0 "$$(cat writer.pid)" 2>/dev/null; "#,
+            "else sleep 30 & echo $$! > writer.pid; wait; fi",
+        );
         assert_eq!(
-            exercise(task, Duration::from_millis(400))?,
+            exercise(task, Duration::from_secs(1))?,
             (true, "attempt-\nattempt-s\n".into())
         );
         Ok(())
