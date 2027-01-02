@@ -81,8 +81,11 @@ enabled=0
 guard=''
 if start_service; then exit 1; fi
 guard='9095 drop'
-key=''
-if start_service; then exit 1; fi
+for key in '' '   ' $'\t \r'; do
+    if start_service; then echo 'accepted blank native API secret'; exit 1; fi
+    test ! -e "$ACTIVE"
+done
+echo 'PASS native API rejects blank secrets'
 key='test'
 table=2022
 if start_service; then exit 1; fi
