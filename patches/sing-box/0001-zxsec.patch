@@ -11286,10 +11286,10 @@ index 0000000000000000000000000000000000000000..95a857f30df89059081c37fe51194302
 +}
 diff --git a/third_party/go-zx279133-sec/hw_gcm_large_linux_test.go b/third_party/go-zx279133-sec/hw_gcm_large_linux_test.go
 new file mode 100644
-index 0000000000000000000000000000000000000000..580847bb7e68ae8da965a9d69a4d1dcf84219cf8
+index 0000000000000000000000000000000000000000..f98cd21b6285724954c02ff85471aa9acdad8ca6
 --- /dev/null
 +++ b/third_party/go-zx279133-sec/hw_gcm_large_linux_test.go
-@@ -0,0 +1,57 @@
+@@ -0,0 +1,89 @@
 +// SPDX-License-Identifier: MIT
 +package zx279133sec
 +
@@ -11344,6 +11344,38 @@ index 0000000000000000000000000000000000000000..580847bb7e68ae8da965a9d69a4d1dcf
 +		}
 +		if !bytes.Equal(input, plaintext) {
 +			t.Fatalf("busy=%v: data differs from original payload", busy)
++		}
++	}
++}
++
++func TestCloseDuringLargeSeal(t *testing.T) {
++	key := bytes.Repeat([]byte{1}, 16)
++	block, err := aes.NewCipher(key)
++	if err != nil {
++		t.Fatal(err)
++	}
++	sw, err := cipher.NewGCM(block)
++	if err != nil {
++		t.Fatal(err)
++	}
++	nonce := make([]byte, sw.NonceSize())
++	plain := make([]byte, MaxDataLen+1)
++	want := sw.Seal(nil, nonce, plain, nil)
++	for i := 0; i < 16; i++ {
++		g := &hwGCM{dev: &Device{fd: -1}, sw: sw, rawKey: bytes.Clone(key)}
++		g.large.once.Do(func() { g.large.ok = true })
++		done := make(chan struct{})
++		go func() {
++			_ = g.Close()
++			close(done)
++		}()
++		got := g.Seal(nil, nonce, plain, nil)
++		<-done
++		if !bytes.Equal(got, want) {
++			t.Fatal("incorrect ciphertext during close")
++		}
++		if opened, err := g.Open(nil, nonce, got, nil); err != nil || !bytes.Equal(opened, plain) {
++			t.Fatalf("open after close: %v", err)
 +		}
 +	}
 +}
