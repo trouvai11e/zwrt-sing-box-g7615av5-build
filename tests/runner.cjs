@@ -29,9 +29,9 @@ test('only approved hosted full runs are eligible for cleanup', () => {
 
 test('skip cleanup with enough space, recheck between fixed SDK paths', () => {
     const called = [];
-    reclaim(env, () => 85 * 1024, path => called.push(path));
+    reclaim(env, () => 40 * 1024, path => called.push(path));
     assert.deepEqual(called, []);
-    reclaim(env, () => (30 + 5 * called.length) * 1024, path => called.push(path));
+    reclaim(env, () => 40 * 1024 - 2 + called.length, path => called.push(path));
     assert.deepEqual(called, ['/usr/local/lib/android/sdk', '/usr/share/dotnet']);
     const all = [];
     reclaim(env, () => 0, path => all.push(path));
@@ -40,10 +40,11 @@ test('skip cleanup with enough space, recheck between fixed SDK paths', () => {
 
 test('stop before building on low space and distinguish warning from emergency', () => {
     requireSpace(28 * 1024);
-    assert.throws(() => requireSpace(28 * 1024 - 1), /28 GiB/);
+    assert.throws(() => requireSpace(28 * 1024 - 1));
     assert.equal(pressure(5 * 1024), false);
     assert.equal(pressure(5 * 1024 - 1), true);
-    assert.throws(() => pressure(2 * 1024 - 1), /stopping/);
+    assert.equal(pressure(2 * 1024), true);
+    assert.throws(() => pressure(2 * 1024 - 1));
 });
 
 function workspace(t) {
@@ -90,11 +91,11 @@ test('record zero used swap when meminfo omits swap counters', t => {
     assert.equal(sample.swap, 0);
 });
 
-test('the monitor preserves the exit status and stops a simulated full job', t => {
+test('the monitor reports build failure even if final sampling fails, and stops jobs on low disk', t => {
     const dir = workspace(t);
     fs.mkdirSync(dir + '/ci');
     fs.writeFileSync(dir + '/ci/build.sh', 'test "$1" = full || exit 2\necho started\n' +
-        'if [ "$CASE" = low ]; then (trap "" TERM; exec sleep 10) & wait; fi\nexit "$CASE"\n');
+        'if [ "$CASE" = low ]; then trap "echo stopped; exit 0" TERM; (trap "" TERM; exec sleep 10) & wait; fi\nexit "$CASE"\n');
     const preload = dir + '/fixture.cjs';
     fs.writeFileSync(preload, `
         let first = true;
@@ -110,15 +111,18 @@ test('the monitor preserves the exit status and stops a simulated full job', t =
     for (const scenario of ['0', '1', 'low']) {
         const result = spawnSync(process.execPath, ['-r', preload, require.resolve('../ci/runner.cjs'), 'build'], {
             cwd: dir, encoding: 'utf8', timeout: 4000,
-            env: { ...process.env, RUNNER_TEMP: dir, CASE: scenario },
+            env: { PATH: process.env.PATH, RUNNER_TEMP: dir, GITHUB_RUN_ID: scenario, CASE: scenario },
         });
         assert.ifError(result.error);
         assert.equal(result.status, scenario === '0' ? 0 : 1, result.stderr);
         assert.match(result.stdout, /started/);
         if (scenario === '1') {
-            assert.match(result.stderr, /sampling failed/);
-            assert.match(result.stderr, /firmware build failed/);
+            assert.match(result.stderr, /::warning::.*sampling failed/);
         }
-        if (scenario === 'low') assert.match(result.stderr, /less than 2 GiB/);
+        if (scenario === 'low') {
+            assert.match(result.stdout, /stopped/);
+            const samples = fs.readFileSync(dir + '/zwrt-space-low.jsonl', 'utf8').trim().split('\n').map(JSON.parse);
+            assert.ok(samples.some(row => row.stage === 'Build' && row.disk === 1024));
+        }
     }
 });

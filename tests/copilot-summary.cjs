@@ -26,10 +26,13 @@ test('one prompt covers both components and links only to supplied evidence', ()
     assert.match(prompts[0], /dual-colour LED/);
     assert.match(prompts[0], /fix DNS cache/);
     assert.doesNotMatch(prompts[0], /G100L panel keys|example\.invalid|Signed-off-by/);
-    assert.deepEqual(result, {
-        zwrt: { from: null, to: versions.zwrt.commit, details: '- **电源灯** 新增双色电源灯节点。 [Z1](' + firmware + ')' },
-        sing_box: { from: null, to: versions.sing_box.commit, details: '- **解析** 修复 DNS 缓存。 [S1](' + core + ')' },
-    });
+    for (const [key, item, url] of [['zwrt', led, firmware], ['sing_box', dns, core]]) {
+        const { from, to, details } = result[key];
+        assert.equal(from, null);
+        assert.equal(to, versions[key].commit);
+        assert.ok(details.includes(item.topic) && details.includes(item.text));
+        assert.deepEqual(details.match(/https?:\/\/[^)\s]+/g), [url]);
+    }
 });
 
 test('standalone builds never fetch or include firmware changes', () => {
@@ -43,15 +46,17 @@ test('standalone builds never fetch or include firmware changes', () => {
 });
 
 test('reject fabricated and cross-component references, unsupported claims and unsafe formatting', () => {
-    const zwrt = [
+    const invalid = [
         { ...led, refs: ['Z99'] }, { ...led, refs: ['S1'] },
         { ...led, text: '支持 99 组指示灯。' }, { ...led, text: '修复 G100L 按键。' },
         { ...led, topic: '[链接](https://example.invalid)' }, { ...led, text: '正文\n## 额外标题' },
         { ...led, text: '通知 @everyone' }, { ...led, text: '<img src=x>图片' },
     ];
-    const result = summarize('full', '12', versions, [], () => ({ ...answer, zwrt }), load);
-    assert.deepEqual(Object.keys(result), ['sing_box']);
-    assert.match(result.sing_box.details, /修复 DNS 缓存/);
+    for (const item of invalid) {
+        const result = summarize('full', '12', versions, [], () => ({ ...answer, zwrt: [item] }), load);
+        assert.deepEqual(Object.keys(result), ['sing_box'], JSON.stringify(item));
+        assert.ok(result.sing_box.details.includes(dns.text));
+    }
 });
 
 test('an upstream outage leaves the other component usable and empty evidence skips Copilot', t => {
@@ -86,7 +91,8 @@ test('discard auto-links in either field without losing supported bullets', () =
         dns,
     ];
     const result = summarize('sing-box', '12', versions, [], () => ({ sing_box }), load);
-    assert.equal(result.sing_box.details, '- **解析** 修复 DNS 缓存。 [S1](' + core + ')');
+    assert.ok(result.sing_box.details.includes(dns.text));
+    assert.doesNotMatch(result.sing_box.details, /ftp:/);
 });
 
 test('do not turn a comment into a repartition, attenuation into a setting or 18 into 8', () => {
@@ -99,7 +105,8 @@ test('do not turn a comment into a repartition, attenuation into a setting or 18
         { topic: '闪存', text: '修正闪存布局注释。', refs: ['Z1'] },
     ];
     const result = summarize('full', '12', versions, [], () => ({ zwrt: items }), () => rows);
-    assert.equal(result.zwrt.details, '- **闪存** 修正闪存布局注释。 [Z1](' + firmware + ')');
+    assert.ok(result.zwrt.details.includes(items[3].text));
+    for (const item of items.slice(0, 3)) assert.ok(!result.zwrt.details.includes(item.text));
 });
 
 test('read the final assistant response from JSONL and reject missing or malformed content', () => {

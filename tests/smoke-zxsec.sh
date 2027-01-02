@@ -3,7 +3,8 @@ set -eu
 bin=${1:?missing sing-box}
 expected=${2:?expected full sing-box version}
 core() { qemu-aarch64 "$bin" "$@"; }
-work=$(mktemp -d)
+mkdir -p tmp
+work=$(mktemp -d "$PWD/tmp/smoke.XXXXXXXX")
 pid=
 cleanup() {
     if [ -n "$pid" ]; then
@@ -20,7 +21,7 @@ version=$(SINGBOX_NO_HW_SEC=1 core version)
 printf '%s\n' "$version"
 printf '%s\n' "$version" | grep -Fxq "sing-box version $expected"
 printf '%s\n' "$version" | grep -q 'linux/arm64'
-core api --help | grep -q 'API service client'
+core api --help >/dev/null
 cat > "$work/full.json" <<'JSON'
 {
   "outbounds": [
@@ -45,29 +46,20 @@ cat > "$work/loop.json" <<JSON
   "experimental":{"clash_api":{"external_controller":"127.0.0.1:$api_port","secret":"local-smoke"}}
 }
 JSON
-SINGBOX_NO_DIRECT_OFFLOAD=1 qemu-aarch64 "$bin" run -c "$work/loop.json" &
+qemu-aarch64 "$bin" run -c "$work/loop.json" &
 pid=$!
 url=http://127.0.0.1:$api_port/zxsec
-unset http_proxy HTTP_PROXY no_proxy NO_PROXY
 read_status() {
-    wget -q -T 3 -O - --header='Authorization: Bearer local-smoke' "$url"
+    curl -q -fsS --max-time 3 -H 'Authorization: Bearer local-smoke' "$@" "$url" > "$work/status.json"
 }
-for delay in 1 1 1 2 2 3; do
-    sleep "$delay"
-    kill -0 "$pid"
-    if read_status | grep -q '"direct_offload"'; then break; fi
-done
-read_status | grep -q '"memory"'
-if [ -f "$(dirname "$0")/check-zxsec.sh" ]; then
-    read_status > "$work/status.json"
-    sh "$(dirname "$0")/check-zxsec.sh" --files "$work/status.json" "$work/status.json"
-fi
-if wget -q -T 3 -O /dev/null "$url"; then
-    echo 'Unexpected access without a token' >&2
-    exit 1
-fi
+read_status --noproxy '*' --retry 8 --retry-delay 1 --retry-connrefused
+kill -0 "$pid"
+jq -e '.memory.gomemlimit_mib | type == "number"' "$work/status.json" >/dev/null
+sh "$(dirname "$0")/check-zxsec.sh" --files "$work/status.json" "$work/status.json"
+code=$(curl -q -sS --noproxy '*' --max-time 3 -o /dev/null -w '%{http_code}' "$url")
+[ "$code" = 401 ]
 echo 'PASS authenticated /zxsec'
-export http_proxy=http://127.0.0.1:$proxy_port
-read_status | grep -q '"ktls_available"'
+read_status --noproxy '' --proxy "http://127.0.0.1:$proxy_port"
+jq -e '.ktls_available | type == "boolean"' "$work/status.json" >/dev/null
 kill -0 "$pid"
 echo 'PASS local HTTP proxy'

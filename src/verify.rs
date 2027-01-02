@@ -93,23 +93,29 @@ pub(crate) fn check(dir: &Path, mode: Mode, id: &Commit) -> Result<()> {
 mod tests {
     use super::*;
     #[test]
-    fn rejects_symbolic_links() -> Result<()> {
-        let d = tempfile::tempdir()?;
-        fs::write(d.path().join("actual"), "payload")?;
-        std::os::unix::fs::symlink("actual", d.path().join(CORE))?;
-        assert!(regular(d.path(), CORE).is_err());
-        Ok(())
-    }
-    #[test]
-    fn mutation() {
-        for mode in [Mode::SingBox, Mode::Full] {
-            let p = match mode {
-                Mode::SingBox => "13-core",
-                Mode::Full => "14-full",
-            };
-            let path = PathBuf::from(format!("spec/cases/{p}.in/out"));
-            assert!(check(&path, mode, &Commit("1".repeat(40))).is_ok());
-            assert!(check(&path, mode, &Commit("2".repeat(40))).is_err());
+    fn matching_checksums_do_not_authorize_wrong_commits_or_symlinks() -> Result<()> {
+        let source = Path::new("spec/cases/14-full.in/out");
+        let work = tempfile::tempdir()?;
+        let dir = work.path().join("out");
+        fs::create_dir(&dir)?;
+        for entry in fs::read_dir(source)? {
+            let entry = entry?;
+            fs::copy(entry.path(), dir.join(entry.file_name()))?;
         }
+        let fixture: toml::Table = toml::from_str(include_str!("../spec/cases/14-full.toml"))?;
+        let id = Commit(fixture["env"]["add"]["GITHUB_SHA"].as_str().unwrap().into());
+        check(&dir, Mode::Full, &id)?;
+        let wrong = if id.0.starts_with('2') { "3" } else { "2" };
+        assert!(check(&dir, Mode::Full, &Commit(wrong.repeat(40))).is_err());
+        for name in ["SHA256SUMS", "build-info.json", CORE, "sysupgrade.bin"] {
+            let file = dir.join(name);
+            let outside = work.path().join(name);
+            fs::rename(&file, &outside)?;
+            std::os::unix::fs::symlink(&outside, &file)?;
+            assert!(check(&dir, Mode::Full, &id).is_err(), "{name}");
+            fs::remove_file(&file)?;
+            fs::rename(outside, file)?;
+        }
+        check(&dir, Mode::Full, &id)
     }
 }

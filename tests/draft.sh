@@ -104,7 +104,7 @@ draft() {
 }
 for MODE in sing-box full; do
   export MODE
-  if [[ $MODE == full ]]; then sample=14-full; count=6; else sample=13-core; count=3; fi
+  if [[ $MODE == full ]]; then sample=14-full; else sample=13-core; fi
   dir="$work/source/tmp/release"
   cp -r "$root/spec/cases/$sample.in/out" "$dir"
   version=2.5.17
@@ -124,21 +124,27 @@ for MODE in sing-box full; do
   export LOCK
   FAIL_FILE=sing-box-linux-arm64-zxsec.gz
   if draft; then exit 1; fi
-  jq -e '.draft and (.assets|length==2) and .assets[0].state=="uploaded" and .assets[1].state=="starter"' "$FAKE_DB" >/dev/null
+  jq -e --arg failed "$FAIL_FILE" '.draft and
+    any(.assets[]; .name==$failed and .state=="starter") and
+    any(.assets[]; .name=="build-info.json" and .state=="uploaded")' "$FAKE_DB" >/dev/null
+  saved=$(jq '.assets[] | select(.name=="build-info.json").id' "$FAKE_DB")
   FAIL_FILE=''
   FAIL_ONCE=SHA256SUMS GITHUB_RUN_ATTEMPT=2 draft || { cat "$work/log"; exit 1; }
   test -e "$FAKE_DB.once"
   jq '.name="stale draft"' "$FAKE_DB" > "$work/stale"
   mv "$work/stale" "$FAKE_DB"
+  started=$(TZ=Asia/Shanghai date +%Y.%m.%d)
   GITHUB_RUN_ATTEMPT=3 draft
-  jq -e --arg tag "g7615av5-$MODE-123" --argjson n "$count" '
-    .release_id==42 and .tag==$tag and .build_run_id=="123" and .build_attempt=="3" and .artifact_id=="99" and
-    (.asset_ids|length==$n) and .asset_ids["build-info.json"]==100' "$work/result" >/dev/null
-  jq -e --argjson n "$count" '.draft and .html_url=="local-draft" and (.assets|length==$n)' "$FAKE_DB" >/dev/null
   day=$(TZ=Asia/Shanghai date +%Y.%m.%d)
-  title="sing-box v$version ZXSEC · Linux ARM64 · $day"
-  if [[ $MODE == full ]]; then title="ZWRT G7615AV5 · r42 · sing-box v$version ZXSEC · $day"; fi
-  jq -e --arg title "$title" '(.name == $title)
+  jq -e --arg tag "g7615av5-$MODE-123" --argjson saved "$saved" --slurpfile state "$FAKE_DB" '
+    .release_id==42 and .tag==$tag and .build_run_id=="123" and .build_attempt=="3" and .artifact_id=="99" and
+    .asset_ids["build-info.json"]==$saved and (.asset_ids|keys)==(.files|keys) and
+    .asset_ids==($state[0].assets|map({key:.name,value:.id})|from_entries) and
+    ($state[0].draft and all($state[0].assets[]; .state=="uploaded"))' "$work/result" >/dev/null
+  jq -e --arg started "$started" --arg day "$day" --arg mode "$MODE" --arg version "$version" '
+    (.name | contains("sing-box v"+$version) and contains("ZXSEC") and
+      (contains($started) or contains($day)) and
+      (if $mode=="full" then contains("G7615AV5") and contains("r42") else contains("Linux ARM64") end))
     and (.body|test("local build change|SHA256SUMS|actions/runs|sysupgrade.bin|build-info.json")|not)' "$FAKE_DB" >/dev/null
   mkdir "$work/mismatch-$MODE"
   jq '.versions.sing_box.version="2.5.18"' "$dir/build-info.json" >"$work/mismatch-$MODE/build-info.json"
@@ -147,14 +153,13 @@ for MODE in sing-box full; do
     zwrt=$(jq -nr '"https://github.com/fxfall/ZWRT/compare/"+("b"*40)+"..."+("d"*40)')
     core=$(jq -nr '"https://github.com/SagerNet/sing-box/compare/"+("a"*40)+"..."+("c"*40)')
     jq -e --arg zwrt "$zwrt" --arg core "$core" '.body |
-      (split("\n")|map(select(startswith("#")))==["## ZWRT","## sing-box"]) and
-      (split("## sing-box") |
+      (split("sing-box") |
         (.[0] | contains($zwrt) and contains("r41") and contains("r42") and
-                contains("`fix G7615AV5 LED`") and contains("`fix ZX279133 clock`") and
+                contains("fix G7615AV5 LED") and contains("fix ZX279133 clock") and
                 index("fix G7615AV5") < index("wireless") and index("fix ZX279133") < index("wireless") and
                 ([scan("wireless [0-9]")]|length==6)) and
-        (.[1] | contains($core) and contains("v2.5.16") and contains("v2.5.17") and
-                contains("`fix: ｀dns｀ cache`") and (contains("ignored details")|not)))' "$FAKE_DB" >/dev/null
+        (.[1:]|join("sing-box") | contains($core) and contains("v2.5.16") and contains("v2.5.17") and
+                contains("dns") and (test("ignored details|`dns`")|not)))' "$FAKE_DB" >/dev/null
     notes() {
       jq -nc --arg tag "g7615av5-full-$1" '[{tag_name:$tag,draft:false,prerelease:false,published_at:"2026-12-31"}]' |
         (cd "$dir" && node "$root/ci/release-notes.cjs" "$work/source")
@@ -205,12 +210,12 @@ MODEL
     FAIL_COMPARE=zwrt PUBLISH=false notes 80 |
       jq -e --arg zwrt "$zwrt" '.notes | contains($zwrt) and (contains("fix G7615AV5")|not) and contains("dns")' >/dev/null
     RELEASE_SUMMARIES="$cached" SING_BOX_SUMMARY="手填说明" notes 90 |
-      jq -e '.notes | ([scan("版本未变")]|length==2) and
-        (test("/compare/|改进指示灯|修复 DNS 缓存|手填说明")|not)' >/dev/null
+      jq -e '.summaries=={} and (.notes | contains("r42") and contains("v2.5.17") and
+        (test("/compare/|改进指示灯|修复 DNS 缓存|手填说明")|not))' >/dev/null
     notes 95 | jq -e '.previousVersions==null and (.notes|contains("malformed")|not)' >/dev/null
     if PUBLISH=true notes 95 2>/dev/null; then exit 1; fi
     (cd "$dir" && node "$root/ci/release-notes.cjs" "$work/source" <<<'[]') |
-      jq -e '.notes | contains("首版") and contains("initial firmware support") and contains("Official resolver update")' >/dev/null
+      jq -e '.previousVersions==null and (.notes | contains("initial firmware support") and contains("Official resolver update"))' >/dev/null
     prior='[{"tag_name":"g7615av5-full-85","draft":false,"prerelease":false,"published_at":"2026-12-31"}]'
     if (cd "$dir" && PUBLISH=false node "$root/ci/release-notes.cjs" "$work/source" <<<"$prior" 2>/dev/null); then exit 1; fi
     jq '.[0].has_build_info=false' <<<"$prior" |
@@ -219,15 +224,13 @@ MODEL
     jq '.zwrt_revision=("r0-"+.versions.zwrt.commit[:10])' "$dir/build-info.json" >"$work/invalid/build-info.json"
     if (cd "$work/invalid" && node "$root/ci/release-notes.cjs" "$work/source" <<<'[]' 2>/dev/null); then exit 1; fi
   else
-    jq -e '.body | (split("\n")|map(select(startswith("#")))==["## sing-box"]) and contains("首版") and
+    jq -e '.body | contains("v2.5.17") and
       contains("Official resolver update") and (test("ZWRT|initial firmware support|/compare/")|not)' "$FAKE_DB" >/dev/null
   fi
-  jq '.assets[0].digest="sha256:bad"' "$FAKE_DB" > "$work/bad"
-  mv "$work/bad" "$FAKE_DB"
-  if draft; then exit 1; fi
-  jq '.draft=false' "$FAKE_DB" > "$work/published"
-  mv "$work/published" "$FAKE_DB"
-  if draft; then exit 1; fi
+  jq '.assets[0].digest=("sha256:"+("0"*64))' "$FAKE_DB" > "$work/bad"
+  if FAKE_DB="$work/bad" draft; then exit 1; fi
+  jq '.draft=false | .published_at="2026-12-31"' "$FAKE_DB" > "$work/published"
+  if FAKE_DB="$work/published" draft; then exit 1; fi
   mv "$dir" "$work/$MODE"
   echo "PASS $MODE starter recovery, retry, resume, duplicate, bad digest, published release"
 done

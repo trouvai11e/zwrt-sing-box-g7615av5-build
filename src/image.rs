@@ -271,6 +271,7 @@ pub(crate) fn upgrade(
             .args(["-type", "f", "-printf", "%P\\n"]),
         "root files",
     )?;
+    nfqueue(&inventory)?;
     for name in inventory.lines() {
         let lower = name.to_ascii_lowercase();
         ensure!(
@@ -321,6 +322,21 @@ pub(crate) fn upgrade(
         revision,
     )
 }
+fn nfqueue(inventory: &str) -> Result<()> {
+    let version = inventory
+        .lines()
+        .find_map(|path| {
+            path.strip_prefix("lib/modules/")?
+                .strip_suffix("/nft_queue.ko")
+        })
+        .context("missing nft_queue.ko")?;
+    let queue = format!("lib/modules/{version}/nfnetlink_queue.ko");
+    ensure!(
+        inventory.lines().any(|path| path == queue),
+        "missing {queue}"
+    );
+    Ok(())
+}
 // The manifest proves the console is a 5:1 character device. A non-root runner
 // must not create device nodes. Other extraction failures remain fatal.
 fn console(list: &str) -> Result<()> {
@@ -343,6 +359,15 @@ fn console(list: &str) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn nfqueue_requires_both_modules_for_the_same_kernel() {
+        let nft = "lib/modules/7.3.10/nft_queue.ko";
+        let netlink = "lib/modules/7.3.10/nfnetlink_queue.ko";
+        assert!(nfqueue(&format!("{netlink}\n{nft}\n")).is_ok());
+        assert!(nfqueue(nft).is_err());
+        assert!(nfqueue(netlink).is_err());
+        assert!(nfqueue(&format!("{nft}\nlib/modules/7.3.9/nfnetlink_queue.ko")).is_err());
+    }
     #[test]
     fn check_revision_and_luci_description() {
         let text = "DISTRIB_RELEASE='25.12-SNAPSHOT'\nDISTRIB_REVISION='r42-0123456789'\nDISTRIB_DESCRIPTION='ZWRT 25.12-SNAPSHOT r42-0123456789'\n";

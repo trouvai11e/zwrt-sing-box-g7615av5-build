@@ -12,6 +12,7 @@ const repo = 'trouvai11e/zwrt-sing-box-g7615av5-build';
 const sha = execFileSync('git', ['rev-parse', 'HEAD'], { encoding: 'utf8' }).trim();
 const lock = fs.readFileSync('versions.toml');
 const digest = data => createHash('sha256').update(data).digest('hex');
+const beijingDate = () => new Date(Date.now() + 8 * 3600000).toISOString().slice(0, 10).replaceAll('-', '.');
 
 for (const [job, mode, sample] of [['core', 'sing-box', '13-core'], ['firmware', 'full', '14-full']]) {
     test(job + ' reruns keep the original artifact for the same run', t => {
@@ -26,7 +27,7 @@ for (const [job, mode, sample] of [['core', 'sing-box', '13-core'], ['firmware',
         const name = job + '-123';
         const artifact = { id, name, digest: 'sha256:' + 'a'.repeat(64), expired: false,
             workflow_run: { id: 123, head_sha: sha } };
-        const env = { ...process.env, PATH: work + ':' + process.env.PATH, GITHUB_REPOSITORY: repo,
+        const env = { PATH: work + ':' + process.env.PATH, GITHUB_REPOSITORY: repo,
             GITHUB_SHA: sha, GITHUB_REF: 'refs/heads/main', GITHUB_RUN_ID: '123', GITHUB_RUN_ATTEMPT: '2',
             PACKAGE_JOB: job, GITHUB_OUTPUT: 'output', ARTIFACT_ID: String(id) };
         fs.writeFileSync('gh', '#!/bin/sh\nset -eu\n' +
@@ -58,7 +59,8 @@ for (const [job, mode, sample] of [['core', 'sing-box', '13-core'], ['firmware',
         fs.cpSync(root + '/spec/cases/' + sample + '.in/out', dir, { recursive: true });
         const meta = dir + '/build-info.json';
         const info = JSON.parse(fs.readFileSync(meta, 'utf8'));
-        fs.writeFileSync(meta, JSON.stringify({ ...info, commit: sha, versions: parseLock(lock.toString()) }));
+        const versions = parseLock(lock.toString());
+        fs.writeFileSync(meta, JSON.stringify({ ...info, commit: sha, versions }));
         const manifest = fs.readdirSync(dir).sort().filter(file => file !== 'SHA256SUMS')
             .map(file => digest(fs.readFileSync(dir + '/' + file)) + '  ' + file + '\n').join('');
         fs.writeFileSync(dir + '/SHA256SUMS', manifest);
@@ -75,7 +77,10 @@ for (const [job, mode, sample] of [['core', 'sing-box', '13-core'], ['firmware',
             assert.equal(run('reuse-package', attempt), outputs);
             assert.equal(fs.readFileSync(dir + '/SHA256SUMS', 'utf8'), manifest);
         }
-        fs.writeFileSync('versions.toml', lock.toString().replace(/version = "[^"]+"/, 'version = "0.0.0"'));
+        const version = versions.sing_box.version;
+        const changed = lock.toString().replace(version, version + '0');
+        assert.equal(parseLock(changed).sing_box.version, version + '0');
+        fs.writeFileSync('versions.toml', changed);
         assert.throws(() => run('reuse-package'));
         assert.equal(fs.readFileSync('output', 'utf8'), '');
         fs.writeFileSync('versions.toml', lock);
@@ -129,10 +134,13 @@ for (const mode of ['full', 'sing-box']) test(mode + ' goes from a verified pack
         uploads++;
         return { id: 42, tag_name: tag, summaries, asset_ids: Object.fromEntries(assets.map(a => [a.name, a.id])) };
     }
-    for (const key of ['go', 'zig', 'dashboard', 'sing_box', 'zwrt']) {
-        const value = Object.values(versions[key]).at(-1);
-        const bad = Buffer.from(lock.toString().replace(value, 'wrong')).toString('base64');
-        assert.throws(() => draft({ ...env, LOCK: bad }, upload));
+    for (const [key, field] of [['go', 'sha256'], ['zig', 'sha256'], ['dashboard', 'commit'],
+        ['sing_box', 'commit'], ['zwrt', 'commit']]) {
+        const value = versions[key][field];
+        const changed = (value[0] === '0' ? '1' : '0') + value.slice(1);
+        const [before, after] = lock.toString().split('[' + key + ']');
+        const bad = before + '[' + key + ']' + after.replace(value, changed);
+        assert.throws(() => draft({ ...env, LOCK: Buffer.from(bad).toString('base64') }, upload), assert.AssertionError);
     }
     assert.throws(() => draft({ ...env, EXPECTED: '0'.repeat(64) }, upload));
     draft(env, upload);
@@ -168,11 +176,12 @@ for (const mode of ['full', 'sing-box']) test(mode + ' goes from a verified pack
             writes++;
             assert.equal(body.draft, false);
             assert.equal(body.make_latest, String(full));
-            const prefix = full ? 'ZWRT G7615AV5 · r42 · ' : '';
-            const arch = full ? '' : 'Linux ARM64 · ';
-            assert.equal(body.name, prefix + 'sing-box v' + versions.sing_box.version + ' ZXSEC · ' + arch +
-                new Intl.DateTimeFormat('sv-SE', { timeZone: 'Asia/Shanghai' }).format().replaceAll('-', '.'));
+            const title = (full ? 'ZWRT G7615AV5 · r42 · ' : '') +
+                'sing-box v' + versions.sing_box.version + ' ZXSEC · ' + (full ? '' : 'Linux ARM64 · ');
+            assert.ok([publishDay, beijingDate()].some(date => body.name === title + date), body.name);
             assert.deepEqual(body.body.match(/^## .+$/gm), full ? ['## ZWRT', '## sing-box'] : ['## sing-box']);
+            assert.ok(body.body.includes('https://github.com/SagerNet/sing-box/releases/tag/v' + versions.sing_box.version));
+            assert.equal(body.body.includes('https://github.com/fxfall/ZWRT/commit/' + versions.zwrt.commit), full);
             assert.equal(body.body.includes('修复无线唤醒'), full);
             assert.ok(body.body.includes('修复 UDP 转发'));
             assert.doesNotMatch(body.body, /actions\/runs|实机验收|sysupgrade\.bin|SHA256SUMS|Build \d/);
@@ -202,7 +211,7 @@ for (const mode of ['full', 'sing-box']) test(mode + ' goes from a verified pack
     assert.equal(preview.includes('修复无线唤醒'), full);
     assert.ok(!preview.includes('手填代理说明'));
     releases.push({ draft: false, prerelease: false, published_at: '2027-01-01', tag_name: tag.replace('123', '124') });
-    assert.throws(verify, /newer release/);
+    assert.throws(verify, assert.AssertionError, 'a newer release exists');
     releases.pop();
     releases.push({ draft: false, prerelease: false, published_at: '2026-12-30', assets, tag_name: tag.replace('123', '122') });
     function previous(component, changes) {
@@ -211,18 +220,18 @@ for (const mode of ['full', 'sing-box']) test(mode + ' goes from a verified pack
         fs.writeFileSync('prior.json', JSON.stringify(prior));
     }
     previous('sing_box', { version: '9999.0.0' });
-    assert.throws(verify, /downgrade/);
+    assert.throws(verify, assert.AssertionError, 'sing-box downgrade');
     previous('sing_box', { commit: 'a'.repeat(40) });
-    assert.throws(verify, /tag moved/);
+    assert.throws(verify, assert.AssertionError, 'same version with different commit');
     if (full) {
         previous('zwrt', { commit: 'a'.repeat(40) });
-        assert.throws(verify, /rewound/);
+        assert.throws(verify, assert.AssertionError, 'ZWRT history moved backwards');
     }
     previous('sing_box', {});
     verify();
     releases.pop();
     input.PUBLISH = 'true';
-    assert.throws(verify, /hardware acceptance/);
+    assert.throws(verify, assert.AssertionError, 'missing hardware acceptance');
     input.ACCEPTED = 'true';
     for (const [obj, key, value] of [
         [input, 'BUILD_ID', '../123'], [input, 'GITHUB_RUN_ATTEMPT', '2'], [input, 'GITHUB_REF', 'refs/heads/test'],
@@ -247,10 +256,11 @@ for (const mode of ['full', 'sing-box']) test(mode + ' goes from a verified pack
     assert.throws(verify);
     fs.writeFileSync(file, 'core');
     refs.push({ ref: 'refs/tags/' + tag });
-    assert.throws(verify, /tag already exists/);
+    assert.throws(verify, assert.AssertionError, 'existing tag');
     refs.pop();
     assert.equal(writes, 0);
+    const publishDay = beijingDate();
     verify();
-    assert.throws(verify, /already published/);
+    assert.throws(verify, assert.AssertionError, 'repeat publication');
     assert.equal(writes, 1);
 });

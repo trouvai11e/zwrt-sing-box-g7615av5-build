@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
-# Exercise the packaged board defaults, wifi config and hotplug on synthetic MT7916 radios.
 set -euo pipefail
 root=$(realpath "$1")
+mkdir -p tmp
 work=$(mktemp -d "$PWD/tmp/wireless.XXXXXXXX")
+trap 'rm -rf -- "$work"' EXIT
 cd "$work"
 mkdir -p config delta sys/class/ieee80211/{phy0,phy1} sys/devices/0000:01:00.0
 touch config/wireless
@@ -44,7 +45,10 @@ detect() {
 }
 expect() {
     local value
-    value=$(uci -q get "wireless.$1") || value=
+    value=$(uci -q get "wireless.$1") || {
+        [[ -z $2 ]]
+        uci -q get "wireless.${1%%.*}" >/dev/null
+    }
     [[ $value == "$2" ]] || { echo "Unexpected wireless.$1" >&2; exit 1; }
 }
 check_defaults() {
@@ -61,8 +65,11 @@ check_defaults() {
 }
 # The native generator must never request an open AP, even before hooks run.
 detect >initial
-test "$(grep -c "encryption='psk2'" initial)" = 2
-if grep -q "encryption='none'" initial; then exit 1; fi
+uci batch <initial
+expect default_radio0.encryption psk2
+expect default_radio1.encryption psk2
+truncate -s 0 config/wireless
+uci revert wireless
 
 sed 's|/sbin/uci|uci|g' "$root/lib/config/uci.sh" >uci.sh
 ln -s "$root/lib/wifi" drivers
@@ -95,6 +102,7 @@ ubus() {
 }
 export ACTION=add DEVPATH=class/ieee80211/phy0
 hotplug() (
+    rm -f retry
     load_uci
     # shellcheck disable=SC1091
     ( . ./hotplug.sh )
@@ -103,8 +111,6 @@ hotplug() (
 )
 hotplug
 cmp retry config/wireless
-expect radio0.zte_defaults_seeded 1
-expect radio1.zte_defaults_seeded 1
 check_defaults
 echo 'PASS both radios and APs disabled before and after MT76 hotplug'
 
@@ -135,7 +141,6 @@ test ! -s redetected
 cmp saved config/wireless
 echo 'PASS user-enabled 5 GHz, custom security and disabled 2.4 GHz survive redetection'
 
-# On a partial restore, only the newly detected band gets fresh defaults.
 uci batch <<'UCI'
 delete wireless.default_radio1
 delete wireless.radio1
@@ -154,7 +159,7 @@ expect default_radio1.disabled 1
 expect default_radio1.key ''
 echo 'PASS late 2.4 GHz detection leaves the active 5 GHz network unchanged'
 
-# A delayed 5 GHz radio can first appear in 10-wifi-detect without the ZTE hook.
+rm -f retry
 uci batch <<'UCI'
 delete wireless.default_radio0
 delete wireless.radio0

@@ -49,6 +49,8 @@ cargo test --locked locked_zwrt_history -- --ignored --nocapture
 
 ## 可重现的检查
 
+编写、修改或审查测试前，请先阅读[测试准则](../TESTS.md)。命令行规范样例中的输出和退出码属于[已批准的接口契约](../spec/SPEC.md)，修改前请核对[逐例审查表](../spec/REVIEW.md)。
+
 在干净检出中运行与 PR 相同的工具和脚本检查。规范检查脚本支持 Linux x86_64 和 ARM64，通过 HTTPS 下载工具并核对固定的 SHA-512 摘要。
 
 ```bash
@@ -120,6 +122,10 @@ bash ci/validate.sh
 
 ## 版本适配记录
 
-定制补丁基准为本地 sing-box-zxsec 提交 `aa21fc8118f372ceb6d30913a9d9e2fd9420ad86`。在 ZWRT 中使用 /dev/nnp。该驱动在 nnp_ctl_cdev.c 将原有 N 系列 ioctl 归一化至 V 系列。固件和独立程序使用同一内核，都不写入 Prism 专用 nftables 集合。原有硬件功能仍需实机验收。
+固件内置程序与独立程序使用相同的 [sing-box 补丁](../patches/sing-box)。两者都保留 ZXSEC、kTLS 和软件回退，不再向 NNP 驱动提交直连地址。ZWRT 负责卸载符合条件的转发连接。
+
+[机型配置](../configs/g7615av5.config)在 `# @sysupgrade` 后选用 `kmod-nft-queue`，由 [ZWRT 包依赖](https://github.com/fxfall/ZWRT/blob/f22099acd62d6c5f49d6ad6ffd9b17e37de28762/package/kernel/linux/modules/netfilter.mk#L1420-L1427)带入 `kmod-nfnetlink-queue`。构建器解包正式镜像后，检查同一内核版本目录下是否同时存在 `nft_queue.ko` 和 `nfnetlink_queue.ko`，缺少任一模块即报错。
+
+仅替换独立程序不会补齐系统模块。发布前在设备上分别[核验 NFQUEUE 预匹配](operations.md#检查-nfqueue-预匹配)和[硬件转发](operations.md#核实-nnp-硬件转发)。
 
 若 WSL 允许创建无特权用户和网络命名空间，可对相同补丁源码构建的 Linux 本机程序执行 `unshare -Urn bash tests/namespace.sh /path/to/native-sing-box`。只在隔离空间使用合成网卡，不对宿主网络执行该测试。

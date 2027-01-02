@@ -16,10 +16,13 @@
     "final":"probe"
   },
   "inbounds":[{"type":"tun","tag":"tun","address":["172.19.0.1/30"],"auto_route":true,
-    "auto_redirect":true,"iproute2_table_index":2024,"include_interface":["br-lan"]}],
+    "auto_redirect":true,"iproute2_table_index":2024,"include_interface":["br-lan"],
+    "route_exclude_address_set":["direct-only"]}],
   "outbounds":[{"type":"direct","tag":"direct"}],
-  "route":{"auto_detect_interface":true,"default_domain_resolver":"probe","rules":[
-    {"port":53,"action":"hijack-dns"},
-    {"ip_is_private":true,"action":"bypass"}
-  ],"final":"direct"}
+  "route":{"auto_detect_interface":true,"default_domain_resolver":"probe",
+    "rule_set":[{"type":"inline","tag":"direct-only","rules":[{"ip_cidr":["203.0.113.10/32"]}]}],
+    "rules":[
+      {"port":53,"action":"hijack-dns"},
+      {"ip_is_private":true,"action":"bypass"}
+    ],"final":"direct"}
 }

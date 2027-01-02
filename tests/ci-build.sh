@@ -18,7 +18,8 @@ exit "$rc"
 EOF
 cat > target/release/zwrt-build <<'EOF'
 #!/usr/bin/env bash
-[[ $* == "verify $mode $FOLDER" && $FOLDER == "$current" ]]
+[[ $* == "verify $mode $FOLDER" && $FOLDER == "$current" ]] || exit 1
+exit "$rc"
 EOF
 chmod +x cargo target/release/zwrt-build
 expect_usage() {
@@ -51,6 +52,9 @@ for mode in sing-box full; do
     bash "$script" "$mode"
     grep -Fxq "folder=$current" "$GITHUB_OUTPUT"
     export FOLDER=$current
+    if [[ $mode == full ]]; then cp "tmp/input/$core" "$current/"; fi
+    if rc=1 bash "$script" verify "$mode"; then exit 1; fi
+    if grep -q '^checksum=' "$GITHUB_OUTPUT"; then exit 1; fi
     if [[ $mode == full ]]; then
         echo corrupt > "$current/$core"
         if bash "$script" verify full > /dev/null; then exit 1; fi

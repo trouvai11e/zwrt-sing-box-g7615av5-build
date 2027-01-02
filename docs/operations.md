@@ -33,8 +33,70 @@ ip -4 rule
 
 从保留的本地管理入口停止 `/etc/init.d/sb-native stop`，确认策略路由和 DNS 恢复。必要时禁用该服务的自启。保留上一个已验证固件、私人配置备份和设备对应的恢复资料。救援镜像只用于经核实的内存引导流程。不要把救援文件写入闪存。
 
+## 可选的直连地址排除
+
+只有当一个真实 IP 上的所有服务都允许直连时，才将它加入 TUN 的 [`route_exclude_address_set`](https://github.com/SagerNet/sing-box/blob/e154af25aba0511eb2d8efd89178c5e2ed619007/docs/configuration/inbound/tun.md#L522-L532)。排除发生在透明接管之前，可能影响所有客户端和路由器本机。匹配的连接不再经过后面的域名分流、广告拦截或强制代理规则，也可能不显示在面板里。不要排除 FakeIP 地址池、共享 CDN 地址或整份 `geoip-cn`。
+
+先备份配置。下例只展示要合并的字段。保留现有 TUN 入站、规则集、DNS 和出站。将 `203.0.113.10/32` 换成你确认允许直连的一个真实公网地址。客户端解析目标域名时必须拿到这个地址，返回 FakeIP 时不会命中该集合。
+
+```json
+{
+	"inbounds": [
+		{
+			"type": "tun",
+			"auto_route": true,
+			"auto_redirect": true,
+			"route_exclude_address_set": ["direct-only"]
+		}
+	],
+	"route": {
+		"rule_set": [
+			{
+				"type": "inline",
+				"tag": "direct-only",
+				"rules": [{"ip_cidr": ["203.0.113.10/32"]}]
+			}
+		]
+	}
+}
+```
+
+按[代理启用条件](#代理启用条件)检查配置，在维护窗口重启服务。运行 `nft list chain inet sing-box prerouting`，确认对 `@inet4_route_exclude_address_set` 的 `return` 位于 TCP `redirect` 之前。用新连接测试目标地址，再核对未排除的网站仍按原规则代理或拦截。要撤销排除，恢复备份，重新检查并重启服务，再新建连接复测。
+
+## 检查 NFQUEUE 预匹配
+
+上述地址排除不需要 NFQUEUE。若配置使用 [`bypass` 动作](https://github.com/SagerNet/sing-box/blob/e154af25aba0511eb2d8efd89178c5e2ed619007/docs/configuration/route/rule_action.md#L51-L79)，请在启用 `auto_redirect` 的正式固件上核实预匹配。升级后原来未生效的规则可能开始绕过代理。先检查这些规则的范围和顺序，TCP 预匹配会在需要读取连接数据的 `sniff` 处停止。
+
+```sh
+apk info -e kmod-nft-queue
+apk info -e kmod-nfnetlink-queue
+nft list chain inet sing-box prerouting_prematch
+cat /proc/net/netfilter/nfnetlink_queue
+logread | grep -i nfqueue
+```
+
+检查预匹配链中的 `queue` 规则和对应队列的监听状态。若日志出现 `pre-match disabled`，先核对模块是否可用。选择不在本地直连网段、也未被地址集合排除的目标，分别测试一条预期绕过的连接和一条必须代理或拒绝的连接。核对队列计数和实际出站，避免把提前放行误判成 `bypass` 命中。
+
 ## 实机记录
 
-`/zxsec` 的 `direct_offload.npu_elements_submitted` 统计驱动成功接收的地址项，重复刷新也计入。锁定的 NNP 驱动按地址和 TTL 更新 `direct_ht`，接收路径命中时递增 `rx_direct_ht_hits`。该计数无法确认硬件转发，`npu_elements_synced` 保持为零。兼容字段 `elements_synced` 保持为零，程序不再向 Prism 写入 nftables 集合。验证硬件直连时，分别访问两个公网目的 IP，刷新其中一个，待请求的 TTL 到期后再次检查。每一步都需对照设备表项和实际转发结果。
+### 核实 NNP 硬件转发
 
-按冷启动、升级保留配置、重启和防火墙重载分别记录 WAN 获址、LAN DHCP 与 DNS、IPv6 出口、缺失配置时的直连行为、代理直连与退出后的恢复。再在同一硬件、客户端、线路与配置下对比 SEC、kTLS、GSO、NPU 和软件回退。记录吞吐、CPU、内存、驱动返回和内核日志。QEMU 输出和单个计数器不能证明硬件命中。
+从局域网客户端持续访问目标，记下协议、源地址、源端口、目的地址和目的端口。替换下面的示例值，在路由器上对同一条连接重复采样。
+
+```sh
+nft list flowtable inet fw4 ft
+grep -F 'src=192.168.10.2 dst=203.0.113.10 sport=45000 dport=443 ' /proc/net/nf_conntrack
+zte-ops flow --json --filter '192.168.10.2:45000'
+```
+
+确认流表包含实际入、出口设备和 `flags offload`。连接跟踪中的 [`HW_OFFLOAD` 只保证至少一个方向](https://github.com/fxfall/ZWRT/blob/f22099acd62d6c5f49d6ad6ffd9b17e37de28762/target/linux/zte/patches-7.3/300-netfilter-flowtable-lifecycle.patch#L1063-L1068)已卸载。核对 `zte-ops` 输出中匹配同一连接的 `upstream` 与 `lan-routed` 记录。两个方向的 `packets` 和 `bytes` 都持续增加，才能确认双向硬件转发。记录以同一目的地址走 sing-box `direct` 时的结果作对照。
+
+### 核实 SEC 和 kTLS
+
+`/zxsec` 已移除 `direct_offload` 对象。直连卸载改用上面的 `zte-ops` 核实。监控代理外层 DSCP 打标时，改读顶层字段 `sqm_tunnel_qos_stamped`。它只统计成功打标的次数。
+
+用[诊断脚本](../tests/check-zxsec.sh)比较同一进程产生测试流量前后的 SEC 操作数、kTLS 发送和接收计数及回退次数。将结果与驱动统计、吞吐和 CPU 使用情况一起记录。设备可用或成功启用 kTLS 都不能单独证明性能提升。
+
+### 网络与回退
+
+按冷启动、升级保留配置、重启和防火墙重载分别记录 WAN 获址、LAN DHCP 与 DNS、IPv6 出口、缺失配置时的直连行为、代理分流与退出后的恢复。在同一设备和线路上分别对比 GSO 开关及 SEC 软件回退前后的表现，记录内核日志。

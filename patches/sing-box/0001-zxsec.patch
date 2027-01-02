@@ -1,35 +1,3 @@
-diff --git a/adapter/inbound.go b/adapter/inbound.go
-index eb17b17dcb17eb65454afb411bd02772f476a165..bfa42b1ce376566192779d585fada9d7e448fcf8 100644
---- a/adapter/inbound.go
-+++ b/adapter/inbound.go
-@@ -103,6 +103,7 @@ type InboundContext struct {
- 	QueryDNSSEC                         bool
- 	FakeIP                              bool
- 	PreMatch                            bool
-+	NonDestinationIPCondition           bool
- 
- 	// rule cache
- 
-diff --git a/box.go b/box.go
-index f7a7ef417c01a4adc6924c1888724960d0bdb36b..a2076dfab12bdcf0d1e9bdc91522a036dedcdd47 100644
---- a/box.go
-+++ b/box.go
-@@ -18,6 +18,7 @@ import (
- 	"github.com/sagernet/sing-box/common/tls"
- 	"github.com/sagernet/sing-box/common/trafficcontrol"
- 	"github.com/sagernet/sing-box/common/urltest"
-+	"github.com/sagernet/sing-box/common/zxsec"
- 	C "github.com/sagernet/sing-box/constant"
- 	"github.com/sagernet/sing-box/dns"
- 	"github.com/sagernet/sing-box/experimental"
-@@ -239,6 +240,7 @@ func New(options Options) (*Box, error) {
- 	httpClientService := adapter.LifecycleService(httpClientManager)
- 	router := route.NewRouter(ctx, logFactory, routeOptions, dnsOptions)
- 	service.MustRegister[adapter.Router](ctx, router)
-+	router.AppendTracker(zxsec.NewDirectFlowTracker())
- 	err = router.Initialize(routeOptions.Rules, routeOptions.RuleSet)
- 	if err != nil {
- 		return nil, E.Cause(err, "initialize router")
 diff --git a/common/dialer/default.go b/common/dialer/default.go
 index cadc34f4e69fb50607ea9575b4f8ad5f6f999a37..27b9c107e7ed32c0190a0ae9601581ed16263b8a 100644
 --- a/common/dialer/default.go
@@ -467,10 +435,10 @@ index 0000000000000000000000000000000000000000..7f60ff47968d6fbf3a621f3850657a3b
 +}
 diff --git a/common/ktls/ktls_error_test.go b/common/ktls/ktls_error_test.go
 new file mode 100644
-index 0000000000000000000000000000000000000000..896ba9d734134d42ce95a78f5a9c3689eb0202e1
+index 0000000000000000000000000000000000000000..9f97799a9283217578d0c996e0a5067eef242a57
 --- /dev/null
 +++ b/common/ktls/ktls_error_test.go
-@@ -0,0 +1,33 @@
+@@ -0,0 +1,34 @@
 +// SPDX-License-Identifier: MIT
 +package ktls
 +
@@ -486,7 +454,7 @@ index 0000000000000000000000000000000000000000..896ba9d734134d42ce95a78f5a9c3689
 +		t.Fatalf("expected WrapFallback(nil) == nil")
 +	}
 +	wrapped := WrapFallback(os.ErrInvalid)
-+	if !IsFallbackError(wrapped) {
++	if !IsFallbackError(wrapped) || !errors.Is(wrapped, ErrFallback) {
 +		t.Fatalf("expected IsFallbackError(wrapped) == true")
 +	}
 +	if !errors.Is(wrapped, os.ErrInvalid) {
@@ -499,7 +467,8 @@ index 0000000000000000000000000000000000000000..896ba9d734134d42ce95a78f5a9c3689
 +		!IsSupportedTLS13AESGCMSuite(tls.VersionTLS13, tls.TLS_AES_256_GCM_SHA384) {
 +		t.Fatalf("TLS 1.3 AES-GCM suites must be supported")
 +	}
-+	if IsSupportedTLS13AESGCMSuite(tls.VersionTLS13, tls.TLS_CHACHA20_POLY1305_SHA256) ||
++	if IsSupportedTLS13AESGCMSuite(tls.VersionTLS12, tls.TLS_AES_128_GCM_SHA256) ||
++		IsSupportedTLS13AESGCMSuite(tls.VersionTLS13, tls.TLS_CHACHA20_POLY1305_SHA256) ||
 +		IsSupportedTLS13AESGCMSuite(tls.VersionTLS12, tls.TLS_ECDHE_ECDSA_WITH_AES_128_GCM_SHA256) {
 +		t.Fatalf("ChaCha20 and TLS 1.2 must not match PD0 kTLS gate")
 +	}
@@ -1116,10 +1085,10 @@ index dd564f534872d434037d7295a3df8c3871883169..5e801725e7755f410a28122c2ba3707a
  func (w *KTlSServerConfig) Clone() Config {
 diff --git a/common/tls/ktls_fallback_test.go b/common/tls/ktls_fallback_test.go
 new file mode 100644
-index 0000000000000000000000000000000000000000..3e17fca700bfc2affdbf4290c4187adb43b309b4
+index 0000000000000000000000000000000000000000..ac5e75ef08691393114f22c9dd7e39cabf02f406
 --- /dev/null
 +++ b/common/tls/ktls_fallback_test.go
-@@ -0,0 +1,237 @@
+@@ -0,0 +1,223 @@
 +// SPDX-License-Identifier: MIT
 +package tls
 +
@@ -1178,15 +1147,6 @@ index 0000000000000000000000000000000000000000..3e17fca700bfc2affdbf4290c4187adb
 +}
 +
 +func TestKTLSClientHandshakeLosslessFallbackMatrix(t *testing.T) {
-+	if !ktls.IsSupportedTLS13AESGCMSuite(stdtls.VersionTLS13, stdtls.TLS_AES_128_GCM_SHA256) ||
-+		!ktls.IsSupportedTLS13AESGCMSuite(stdtls.VersionTLS13, stdtls.TLS_AES_256_GCM_SHA384) {
-+		t.Fatalf("expected TLS 1.3 AES-128/256-GCM to be recognized as PD0 kTLS eligible")
-+	}
-+	if ktls.IsSupportedTLS13AESGCMSuite(stdtls.VersionTLS13, stdtls.TLS_CHACHA20_POLY1305_SHA256) ||
-+		ktls.IsSupportedTLS13AESGCMSuite(stdtls.VersionTLS12, stdtls.TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256) {
-+		t.Fatalf("expected ChaCha20-Poly1305 and TLS 1.2 to trigger lossless fallback")
-+	}
-+
 +	cert, err := GenerateKeyPair(nil, nil, time.Now, "localhost")
 +	if err != nil {
 +		t.Fatalf("GenerateKeyPair: %v", err)
@@ -1207,7 +1167,7 @@ index 0000000000000000000000000000000000000000..3e17fca700bfc2affdbf4290c4187adb
 +			},
 +		},
 +		{
-+			name: "TLS13_AES_128_GCM_NonSyscallPipe_LosslessFallback",
++			name: "TLS13_AES_GCM_NonSyscallPipe_LosslessFallback",
 +			serverCfg: &stdtls.Config{
 +				Certificates: []stdtls.Certificate{*cert},
 +				MinVersion:   stdtls.VersionTLS13,
@@ -1264,6 +1224,11 @@ index 0000000000000000000000000000000000000000..3e17fca700bfc2affdbf4290c4187adb
 +				t.Fatalf("ClientHandshake must fall back without closing connection, got error: %v", err)
 +			}
 +
++			state := cConn.ConnectionState()
++			if state.Version != tc.serverCfg.MinVersion || (state.Version == stdtls.VersionTLS13 && !ktls.IsSupportedTLS13AESGCMSuite(state.Version, state.CipherSuite)) {
++				cPipe.Close()
++				t.Fatalf("unexpected negotiated TLS version %#x suite %#x", state.Version, state.CipherSuite)
++			}
 +			if readKTLSFallbackCounter(t) != beforeFB+1 {
 +				_ = cPipe.Close()
 +				t.Fatalf("expected ktls_fallback_pd1 incremented by 1, before=%d now=%d", beforeFB, readKTLSFallbackCounter(t))
@@ -1291,7 +1256,6 @@ index 0000000000000000000000000000000000000000..3e17fca700bfc2affdbf4290c4187adb
 +		})
 +	}
 +
-+	// Explicit TLS 1.3 ChaCha20-Poly1305 lossless fallback assertion (T-02).
 +	t.Run("TLS13_ChaCha20Poly1305_NeverClosesConn", func(t *testing.T) {
 +		beforeFB := readKTLSFallbackCounter(t)
 +		p1, p2 := net.Pipe()
@@ -1313,48 +1277,39 @@ index 0000000000000000000000000000000000000000..3e17fca700bfc2affdbf4290c4187adb
 +}
 +
 +func TestKTLSHardBlockedOnVisionAndFragment(t *testing.T) {
-+	nopLogger := log.NewNOPFactory().Logger()
-+
-+	// 1. VLESS xtls-rprx-vision (DisallowKTLS=true) must strip KernelTx/KernelRx even if explicitly set (T-03).
-+	visionCfg, err := NewClientWithOptions(ClientOptions{
-+		Context:        context.Background(),
-+		Logger:         nopLogger,
-+		ServerAddress:  "localhost",
-+		DisallowKTLS:   true,
-+		KTLSCompatible: false,
-+		Options: option.OutboundTLSOptions{
-+			Enabled:    true,
-+			ServerName: "localhost",
-+			KernelTx:   true,
-+			KernelRx:   true,
-+		},
-+	})
-+	if err != nil {
-+		t.Fatalf("Vision NewClientWithOptions returned error: %v", err)
-+	}
-+	if _, isKTLS := visionCfg.(*KTLSClientConfig); isKTLS {
-+		t.Fatalf("DisallowKTLS (Vision) must NEVER wrap config in *KTLSClientConfig")
-+	}
-+
-+	// 2. Fragment / RecordFragment must strip KernelTx/KernelRx (T-03).
-+	fragCfg, err := NewClientWithOptions(ClientOptions{
-+		Context:        context.Background(),
-+		Logger:         nopLogger,
-+		ServerAddress:  "localhost",
-+		KTLSCompatible: true,
-+		Options: option.OutboundTLSOptions{
-+			Enabled:        true,
-+			ServerName:     "localhost",
-+			Fragment:       true,
-+			RecordFragment: true,
-+			KernelTx:       true,
-+		},
-+	})
-+	if err != nil {
-+		t.Fatalf("Fragment NewClientWithOptions returned error: %v", err)
-+	}
-+	if _, isKTLS := fragCfg.(*KTLSClientConfig); isKTLS {
-+		t.Fatalf("Fragment/RecordFragment must NEVER wrap config in *KTLSClientConfig")
++	for _, tc := range []struct {
++		name                                         string
++		disallow, fragment, recordFragment, wantKTLS bool
++	}{
++		{name: "bare TCP", wantKTLS: true},
++		{name: "Vision", disallow: true},
++		{name: "fragment", fragment: true},
++		{name: "record fragment", recordFragment: true},
++		{name: "both fragments", fragment: true, recordFragment: true},
++	} {
++		t.Run(tc.name, func(t *testing.T) {
++			cfg, err := NewClientWithOptions(ClientOptions{
++				Context:        t.Context(),
++				Logger:         log.NewNOPFactory().Logger(),
++				ServerAddress:  "localhost",
++				KTLSCompatible: true,
++				DisallowKTLS:   tc.disallow,
++				Options: option.OutboundTLSOptions{
++					Enabled:        true,
++					ServerName:     "localhost",
++					KernelTx:       true,
++					KernelRx:       true,
++					Fragment:       tc.fragment,
++					RecordFragment: tc.recordFragment,
++				},
++			})
++			if err != nil || cfg == nil {
++				t.Fatalf("client config %T, err=%v", cfg, err)
++			}
++			if _, enabled := cfg.(*KTLSClientConfig); enabled != tc.wantKTLS {
++				t.Fatalf("kTLS enabled=%v, want %v", enabled, tc.wantKTLS)
++			}
++		})
 +	}
 +}
 diff --git a/common/tls/reality_client.go b/common/tls/reality_client.go
@@ -1494,10 +1449,10 @@ index 69819b1f19e42985b9fdf0a67fa8c3a68b0785f9..6ecd925ee980d64e5e11fb39782efa4a
  		}
 diff --git a/common/zxsec/aead.go b/common/zxsec/aead.go
 new file mode 100644
-index 0000000000000000000000000000000000000000..13b4e62aaee6ef4391b07ad1cc599f536d322a1e
+index 0000000000000000000000000000000000000000..a4fcd9cbdf38c7f23794461845e20591cf838ce2
 --- /dev/null
 +++ b/common/zxsec/aead.go
-@@ -0,0 +1,1055 @@
+@@ -0,0 +1,1054 @@
 +// SPDX-License-Identifier: MIT
 +package zxsec
 +
@@ -1583,7 +1538,7 @@ index 0000000000000000000000000000000000000000..13b4e62aaee6ef4391b07ad1cc599f53
 +	Device               *zxsecDeviceSnapshot          `json:"device,omitempty"`
 +	Sessions             zxsecTelemetry                `json:"sessions"`
 +	TLS                  zxsecTLSTelemetry             `json:"tls"`
-+	DirectOffload        DirectOffloadTelemetry        `json:"direct_offload"`
++	SQMTunnelQoSStamped  uint64                        `json:"sqm_tunnel_qos_stamped"`
 +	Dataplane            zx279133sec.TelemetrySnapshot `json:"dataplane"`
 +	Memory               zxsecMemoryTelemetry          `json:"memory"`
 +}
@@ -1755,7 +1710,6 @@ index 0000000000000000000000000000000000000000..13b4e62aaee6ef4391b07ad1cc599f53
 +	zxsecNonHWSuiteCounts = nil
 +	zxsecNonHWSuiteMu.Unlock()
 +
-+	resetZXSecDirectOffloadCounters()
 +	zx279133sec.ResetTelemetry()
 +}
 +
@@ -1777,7 +1731,7 @@ index 0000000000000000000000000000000000000000..13b4e62aaee6ef4391b07ad1cc599f53
 +		KTLSAvailable:        zx279133sec.ProbeKTLSAvailable(),
 +		Sessions:             currentZXSecStats(),
 +		TLS:                  currentZXSecTLSStats(),
-+		DirectOffload:        currentZXSecDirectOffloadStats(),
++		SQMTunnelQoSStamped:  zx279133sec.SQMTunnelQoSStampedCount(),
 +		Dataplane:            zx279133sec.SnapshotTelemetry(),
 +		Memory:               currentZXSecMemoryStats(),
 +	}
@@ -2553,1155 +2507,12 @@ index 0000000000000000000000000000000000000000..13b4e62aaee6ef4391b07ad1cc599f53
 +		}
 +	}
 +}
-diff --git a/common/zxsec/direct_offload.go b/common/zxsec/direct_offload.go
-new file mode 100644
-index 0000000000000000000000000000000000000000..ae21577f7a3fbb9dccc02ae15352cc9383dc38a4
---- /dev/null
-+++ b/common/zxsec/direct_offload.go
-@@ -0,0 +1,535 @@
-+// SPDX-License-Identifier: MIT
-+package zxsec
-+
-+import (
-+	"net/netip"
-+	"os"
-+	"slices"
-+	"strings"
-+	"sync"
-+	"sync/atomic"
-+	"time"
-+
-+	"zte/zx279133sec"
-+)
-+
-+const (
-+	directOffloadLRUCapacity   = 2048
-+	directOffloadQueueCapacity = 256
-+	directOffloadBatchMaxElems = 64
-+
-+	directOffloadRefreshTTL = 15 * time.Minute
-+	npuDirectHTTimeoutSec   = uint16(30 * 60)
-+
-+	directOffloadBackoffMissing = 2 * time.Second
-+	directOffloadNullIdx        = int32(-1)
-+)
-+
-+// DirectOffloadTelemetry reports NPU ioctl submissions. The legacy netlink counters stay zero.
-+type DirectOffloadTelemetry struct {
-+	Supported           bool   `json:"supported"`
-+	ActiveEntries       int    `json:"active_lru_entries"`
-+	Candidates          uint64 `json:"candidates"`
-+	Enqueued            uint64 `json:"enqueued"`
-+	DedupSkipped        uint64 `json:"dedup_skipped"`
-+	QueueDropped        uint64 `json:"queue_dropped"`
-+	FilteredIP          uint64 `json:"filtered_ip"`
-+	FilteredRule        uint64 `json:"filtered_rule"`
-+	LRUEvictions        uint64 `json:"lru_evictions"`
-+	BatchesSent         uint64 `json:"batches_sent"`
-+	ElementsSynced      uint64 `json:"elements_synced"`
-+	NetlinkErrors       uint64 `json:"netlink_errors"`
-+	BackoffSkips        uint64 `json:"backoff_skips"`
-+	NPUBatchesSent      uint64 `json:"npu_batches_sent"`
-+	NPUSubmitted        uint64 `json:"npu_elements_submitted"`
-+	NPUElementsSynced   uint64 `json:"npu_elements_synced"` // The locked driver reports no confirmed installations.
-+	NPUIoctlErrors      uint64 `json:"npu_ioctl_errors"`
-+	SQMTunnelQoSStamped uint64 `json:"sqm_tunnel_qos_stamped"`
-+}
-+
-+// directIPKey is a 100% pointer-free (GC noscan) canonical 128-bit IP key.
-+type directIPKey struct {
-+	b   [16]byte
-+	is6 bool
-+}
-+
-+func (k directIPKey) toAddr() netip.Addr {
-+	if k.is6 {
-+		return netip.AddrFrom16(k.b)
-+	}
-+	var b4 [4]byte
-+	copy(b4[:], k.b[:4])
-+	return netip.AddrFrom4(b4)
-+}
-+
-+func makeDirectIPKey(addr netip.Addr) directIPKey {
-+	addr = addr.Unmap()
-+	var k directIPKey
-+	if addr.Is4() {
-+		b4 := addr.As4()
-+		copy(k.b[:4], b4[:])
-+		k.is6 = false
-+		return k
-+	}
-+	k.b = addr.As16()
-+	k.is6 = true
-+	return k
-+}
-+
-+type directLRUNode struct {
-+	key          directIPKey
-+	pushedAtNano int64
-+	prev         int32
-+	next         int32
-+}
-+
-+type directOffloadLRU struct {
-+	mu         sync.Mutex
-+	refreshTTL int64
-+	head       int32
-+	tail       int32
-+	used       int32
-+	nodes      [directOffloadLRUCapacity]directLRUNode
-+	index      map[directIPKey]int32
-+}
-+
-+func newDirectOffloadLRU(refreshTTL time.Duration) *directOffloadLRU {
-+	if refreshTTL <= 0 {
-+		refreshTTL = directOffloadRefreshTTL
-+	}
-+	l := &directOffloadLRU{
-+		refreshTTL: int64(refreshTTL),
-+		head:       directOffloadNullIdx,
-+		tail:       directOffloadNullIdx,
-+		index:      make(map[directIPKey]int32, 256),
-+	}
-+	return l
-+}
-+
-+func (l *directOffloadLRU) moveToFrontLocked(idx int32) {
-+	if idx == l.head {
-+		return
-+	}
-+	n := &l.nodes[idx]
-+	if n.prev != directOffloadNullIdx {
-+		l.nodes[n.prev].next = n.next
-+	}
-+	if n.next != directOffloadNullIdx {
-+		l.nodes[n.next].prev = n.prev
-+	}
-+	if idx == l.tail {
-+		l.tail = n.prev
-+	}
-+	n.prev = directOffloadNullIdx
-+	n.next = l.head
-+	if l.head != directOffloadNullIdx {
-+		l.nodes[l.head].prev = idx
-+	}
-+	l.head = idx
-+	if l.tail == directOffloadNullIdx {
-+		l.tail = idx
-+	}
-+}
-+
-+// admit returns (shouldPush=true, evicted=bool) if key is new or its last push
-+// is older than refreshTTL.
-+func (l *directOffloadLRU) admit(key directIPKey, nowNano int64) (shouldPush bool, evicted bool) {
-+	if nowNano <= 0 {
-+		nowNano = 1
-+	}
-+	l.mu.Lock()
-+	defer l.mu.Unlock()
-+
-+	if idx, ok := l.index[key]; ok {
-+		l.moveToFrontLocked(idx)
-+		last := l.nodes[idx].pushedAtNano
-+		if last > 0 && (nowNano-last) < l.refreshTTL {
-+			return false, false
-+		}
-+		l.nodes[idx].pushedAtNano = nowNano
-+		return true, false
-+	}
-+
-+	var idx int32
-+	if l.used < directOffloadLRUCapacity {
-+		idx = l.used
-+		l.used++
-+		l.nodes[idx] = directLRUNode{
-+			key:          key,
-+			pushedAtNano: nowNano,
-+			prev:         directOffloadNullIdx,
-+			next:         directOffloadNullIdx,
-+		}
-+		if l.head == directOffloadNullIdx {
-+			l.head = idx
-+			l.tail = idx
-+		} else {
-+			l.nodes[idx].next = l.head
-+			l.nodes[l.head].prev = idx
-+			l.head = idx
-+		}
-+	} else {
-+		idx = l.tail
-+		evictKey := l.nodes[idx].key
-+		delete(l.index, evictKey)
-+		l.nodes[idx].key = key
-+		l.nodes[idx].pushedAtNano = nowNano
-+		l.moveToFrontLocked(idx)
-+		evicted = true
-+	}
-+	l.index[key] = idx
-+	return true, evicted
-+}
-+
-+func (l *directOffloadLRU) clearPushStamp(keys ...directIPKey) {
-+	l.mu.Lock()
-+	for _, k := range keys {
-+		if idx, ok := l.index[k]; ok {
-+			l.nodes[idx].pushedAtNano = 0
-+		}
-+	}
-+	l.mu.Unlock()
-+}
-+
-+func (l *directOffloadLRU) reset() {
-+	l.mu.Lock()
-+	l.head = directOffloadNullIdx
-+	l.tail = directOffloadNullIdx
-+	l.used = 0
-+	clear(l.index)
-+	l.mu.Unlock()
-+}
-+
-+func (l *directOffloadLRU) len() int {
-+	l.mu.Lock()
-+	n := int(l.used)
-+	l.mu.Unlock()
-+	return n
-+}
-+
-+type npuBatchTransport interface {
-+	PushDirectBatch(addrs []netip.Addr, ttlSec uint16) error
-+	Close() error
-+}
-+
-+type directOffloadManager struct {
-+	supported bool
-+	openNPU   func() (npuBatchTransport, error)
-+	nowFn     func() time.Time
-+
-+	lru   *directOffloadLRU
-+	queue chan directIPKey
-+
-+	startOnce sync.Once
-+	stopCh    chan struct{}
-+	doneCh    chan struct{}
-+	stopOnce  sync.Once
-+
-+	candidates        atomic.Uint64
-+	enqueued          atomic.Uint64
-+	dedupSkipped      atomic.Uint64
-+	queueDropped      atomic.Uint64
-+	filteredIP        atomic.Uint64
-+	filteredRule      atomic.Uint64
-+	lruEvictions      atomic.Uint64
-+	backoffSkips      atomic.Uint64
-+	npuBatchesSent    atomic.Uint64
-+	npuSubmittedCount atomic.Uint64
-+	npuIoctlErrors    atomic.Uint64
-+}
-+
-+func newDirectOffloadManager(supported bool, refreshTTL time.Duration, openFn func() (npuBatchTransport, error)) *directOffloadManager {
-+	return &directOffloadManager{
-+		supported: supported,
-+		openNPU:   openFn,
-+		nowFn:     time.Now,
-+		lru:       newDirectOffloadLRU(refreshTTL),
-+		queue:     make(chan directIPKey, directOffloadQueueCapacity),
-+		stopCh:    make(chan struct{}),
-+		doneCh:    make(chan struct{}),
-+	}
-+}
-+
-+var defaultDirectOffload = newDirectOffloadManager(
-+	directOffloadPlatformSupported,
-+	directOffloadRefreshTTL,
-+	openDefaultNPUTransport,
-+)
-+
-+func directOffloadDisabledByEnv() bool {
-+	return isZXSecEnvFlagTrue("SINGBOX_NO_DIRECT_OFFLOAD") ||
-+		isZXSecEnvFlagTrue("PRISM_NO_DIRECT_OFFLOAD")
-+}
-+
-+// Custom Fake-IP prefix overrides read lazily from environment if configured.
-+var (
-+	customFakePrefixOnce sync.Once
-+	customFake4Prefix    netip.Prefix
-+	customFake6Prefix    netip.Prefix
-+)
-+
-+func loadCustomFakePrefixes() {
-+	customFakePrefixOnce.Do(func() {
-+		if raw4 := strings.TrimSpace(os.Getenv("PRISM_FAKE4")); raw4 != "" {
-+			if p, err := netip.ParsePrefix(raw4); err == nil && p.Addr().Is4() {
-+				customFake4Prefix = p.Masked()
-+			}
-+		}
-+		if raw6 := strings.TrimSpace(os.Getenv("PRISM_FAKE6")); raw6 != "" {
-+			if p, err := netip.ParsePrefix(raw6); err == nil && p.Addr().Is6() {
-+				customFake6Prefix = p.Masked()
-+			}
-+		}
-+	})
-+}
-+
-+// IsOffloadablePublicUnicastIP returns true strictly for public global-unicast
-+// IPv4/IPv6 addresses, rejecting Fake-IP (198.18.0.0/15, fc00::/7, PRISM_FAKE*),
-+// TUN interface subnets (198.18.0.0/30, fdfe:dcba:9876::/126), RFC1918, CGNAT,
-+// loopback, link-local, multicast, unspecified, zoned, and reserved ranges.
-+func IsOffloadablePublicUnicastIP(addr netip.Addr) bool {
-+	if !addr.IsValid() || addr.Zone() != "" {
-+		return false
-+	}
-+	addr = addr.Unmap()
-+	if !addr.IsGlobalUnicast() || addr.IsPrivate() || addr.IsLoopback() ||
-+		addr.IsMulticast() || addr.IsLinkLocalUnicast() || addr.IsLinkLocalMulticast() ||
-+		addr.IsUnspecified() {
-+		return false
-+	}
-+	loadCustomFakePrefixes()
-+
-+	if addr.Is4() {
-+		if customFake4Prefix.IsValid() && customFake4Prefix.Contains(addr) {
-+			return false
-+		}
-+		b := addr.As4()
-+		switch {
-+		case b[0] == 0: // 0.0.0.0/8 "This network"
-+			return false
-+		case b[0] == 100 && (b[1]&0xc0) == 64: // 100.64.0.0/10 CGNAT (RFC 6598)
-+			return false
-+		case b[0] == 192 && b[1] == 0 && b[2] == 0: // 192.0.0.0/24 IETF Protocol Assignments
-+			return false
-+		case b[0] == 192 && b[1] == 0 && b[2] == 2: // 192.0.2.0/24 TEST-NET-1
-+			return false
-+		case b[0] == 192 && b[1] == 88 && b[2] == 99: // 192.88.99.0/24 6to4 Relay Anycast
-+			return false
-+		case b[0] == 198 && (b[1]&0xfe) == 18: // 198.18.0.0/15 Benchmarking & Fake-IPv4 (+ 198.18.0.0/30 TUN)
-+			return false
-+		case b[0] == 198 && b[1] == 51 && b[2] == 100: // 198.51.100.0/24 TEST-NET-2
-+			return false
-+		case b[0] == 203 && b[1] == 0 && b[2] == 113: // 203.0.113.0/24 TEST-NET-3
-+			return false
-+		case b[0] >= 240: // 240.0.0.0/4 Reserved Class E & 255.255.255.255 Broadcast
-+			return false
-+		default:
-+			return true
-+		}
-+	}
-+
-+	if customFake6Prefix.IsValid() && customFake6Prefix.Contains(addr) {
-+		return false
-+	}
-+	b := addr.As16()
-+	// Strict IANA Global Unicast 2000::/3 (automatically excludes ::/3, 64:ff9b::/96,
-+	// 100::/64 discard, fc00::/7 ULA/Fake-IPv6/TUN-v6, fe80::/10, ff00::/8).
-+	if (b[0] & 0xe0) != 0x20 {
-+		return false
-+	}
-+	switch {
-+	case b[0] == 0x20 && b[1] == 0x01 && b[2] == 0x00 && b[3] == 0x00: // 2001::/32 Teredo
-+		return false
-+	case b[0] == 0x20 && b[1] == 0x01 && b[2] == 0x00 && b[3] == 0x02 && b[4] == 0x00 && b[5] == 0x00: // 2001:2::/48 Benchmarking
-+		return false
-+	case b[0] == 0x20 && b[1] == 0x01 && b[2] == 0x0d && b[3] == 0xb8: // 2001:db8::/32 Documentation
-+		return false
-+	default:
-+		return true
-+	}
-+}
-+
-+func isOffloadableInboundType(inboundType string) bool {
-+	switch inboundType {
-+	case "tun", "tproxy", "redirect":
-+		return true
-+	default:
-+		return false
-+	}
-+}
-+
-+func (m *directOffloadManager) record(inboundType string, isFakeIP bool, outboundChainLen int, destinationOnly bool, addrs ...netip.Addr) {
-+	if !m.supported || len(addrs) == 0 {
-+		return
-+	}
-+	if isFakeIP || !isOffloadableInboundType(inboundType) || outboundChainLen > 1 || !destinationOnly {
-+		m.filteredRule.Add(1)
-+		return
-+	}
-+
-+	nowNano := m.nowFn().UnixNano()
-+	var seen [4]directIPKey
-+	seenCnt := 0
-+
-+	for _, rawAddr := range addrs {
-+		if !rawAddr.IsValid() {
-+			continue
-+		}
-+		m.candidates.Add(1)
-+		if !IsOffloadablePublicUnicastIP(rawAddr) {
-+			m.filteredIP.Add(1)
-+			continue
-+		}
-+		key := makeDirectIPKey(rawAddr)
-+		dupInCall := false
-+		for i := 0; i < seenCnt; i++ {
-+			if seen[i] == key {
-+				dupInCall = true
-+				break
-+			}
-+		}
-+		if dupInCall {
-+			continue
-+		}
-+		if seenCnt < len(seen) {
-+			seen[seenCnt] = key
-+			seenCnt++
-+		}
-+
-+		shouldPush, evicted := m.lru.admit(key, nowNano)
-+		if evicted {
-+			m.lruEvictions.Add(1)
-+		}
-+		if !shouldPush {
-+			m.dedupSkipped.Add(1)
-+			continue
-+		}
-+
-+		m.ensureWorkerStarted()
-+		select {
-+		case m.queue <- key:
-+			m.enqueued.Add(1)
-+		default:
-+			m.lru.clearPushStamp(key)
-+			m.queueDropped.Add(1)
-+		}
-+	}
-+}
-+
-+func (m *directOffloadManager) ensureWorkerStarted() {
-+	m.startOnce.Do(func() {
-+		go m.runWorker()
-+	})
-+}
-+
-+func (m *directOffloadManager) stop() {
-+	m.stopOnce.Do(func() {
-+		close(m.stopCh)
-+	})
-+}
-+
-+func (m *directOffloadManager) runWorker() {
-+	defer close(m.doneCh)
-+
-+	var conn npuBatchTransport
-+	var backoffUntil time.Time
-+	defer func() {
-+		if conn != nil {
-+			_ = conn.Close()
-+		}
-+	}()
-+
-+	keys := make([]directIPKey, 0, directOffloadBatchMaxElems)
-+	addrs := make([]netip.Addr, 0, directOffloadBatchMaxElems)
-+	for {
-+		select {
-+		case <-m.stopCh:
-+			return
-+		case first := <-m.queue:
-+			keys = append(keys[:0], first)
-+		}
-+
-+	drain:
-+		for len(keys) < directOffloadBatchMaxElems {
-+			select {
-+			case next := <-m.queue:
-+				if !slices.Contains(keys, next) {
-+					keys = append(keys, next)
-+				}
-+			default:
-+				break drain
-+			}
-+		}
-+
-+		now := m.nowFn()
-+		if now.Before(backoffUntil) {
-+			m.backoffSkips.Add(uint64(len(keys)))
-+			m.lru.clearPushStamp(keys...)
-+			continue
-+		}
-+
-+		var err error
-+		if conn == nil {
-+			conn, err = m.openNPU()
-+		}
-+		if err == nil && conn != nil {
-+			addrs = addrs[:0]
-+			for _, k := range keys {
-+				addrs = append(addrs, k.toAddr())
-+			}
-+			if conn.PushDirectBatch(addrs, npuDirectHTTimeoutSec) == nil {
-+				m.npuBatchesSent.Add(1)
-+				m.npuSubmittedCount.Add(uint64(len(addrs)))
-+				continue
-+			}
-+		}
-+		if conn != nil {
-+			_ = conn.Close()
-+			conn = nil
-+		}
-+		m.npuIoctlErrors.Add(1)
-+		backoffUntil = now.Add(directOffloadBackoffMissing)
-+		m.lru.clearPushStamp(keys...)
-+	}
-+}
-+
-+func (m *directOffloadManager) snapshot() DirectOffloadTelemetry {
-+	return DirectOffloadTelemetry{
-+		Supported:           m.supported && !directOffloadDisabledByEnv(),
-+		ActiveEntries:       m.lru.len(),
-+		Candidates:          m.candidates.Load(),
-+		Enqueued:            m.enqueued.Load(),
-+		DedupSkipped:        m.dedupSkipped.Load(),
-+		QueueDropped:        m.queueDropped.Load(),
-+		FilteredIP:          m.filteredIP.Load(),
-+		FilteredRule:        m.filteredRule.Load(),
-+		LRUEvictions:        m.lruEvictions.Load(),
-+		BackoffSkips:        m.backoffSkips.Load(),
-+		NPUBatchesSent:      m.npuBatchesSent.Load(),
-+		NPUSubmitted:        m.npuSubmittedCount.Load(),
-+		NPUIoctlErrors:      m.npuIoctlErrors.Load(),
-+		SQMTunnelQoSStamped: zx279133sec.SQMTunnelQoSStampedCount(),
-+	}
-+}
-+
-+func (m *directOffloadManager) resetCounters() {
-+	m.candidates.Store(0)
-+	m.enqueued.Store(0)
-+	m.dedupSkipped.Store(0)
-+	m.queueDropped.Store(0)
-+	m.filteredIP.Store(0)
-+	m.filteredRule.Store(0)
-+	m.lruEvictions.Store(0)
-+	m.backoffSkips.Store(0)
-+	m.npuBatchesSent.Store(0)
-+	m.npuSubmittedCount.Store(0)
-+	m.npuIoctlErrors.Store(0)
-+}
-+
-+func currentZXSecDirectOffloadStats() DirectOffloadTelemetry {
-+	return defaultDirectOffload.snapshot()
-+}
-+
-+func resetZXSecDirectOffloadCounters() {
-+	defaultDirectOffload.resetCounters()
-+}
-diff --git a/common/zxsec/direct_offload_linux.go b/common/zxsec/direct_offload_linux.go
-new file mode 100644
-index 0000000000000000000000000000000000000000..a39c1049930a2a5801bf6ecca7232fd4db38a739
---- /dev/null
-+++ b/common/zxsec/direct_offload_linux.go
-@@ -0,0 +1,12 @@
-+//go:build linux
-+
-+// SPDX-License-Identifier: MIT
-+package zxsec
-+
-+import "zte/zx279133sec"
-+
-+const directOffloadPlatformSupported = true
-+
-+func openDefaultNPUTransport() (npuBatchTransport, error) {
-+	return zx279133sec.OpenNPUCtlDirect()
-+}
-diff --git a/common/zxsec/direct_offload_other.go b/common/zxsec/direct_offload_other.go
-new file mode 100644
-index 0000000000000000000000000000000000000000..5f4c39b37a760ee446b604c7e9bab019e31865b1
---- /dev/null
-+++ b/common/zxsec/direct_offload_other.go
-@@ -0,0 +1,12 @@
-+//go:build !linux
-+
-+// SPDX-License-Identifier: MIT
-+package zxsec
-+
-+import "syscall"
-+
-+const directOffloadPlatformSupported = false
-+
-+func openDefaultNPUTransport() (npuBatchTransport, error) {
-+	return nil, syscall.EOPNOTSUPP
-+}
-diff --git a/common/zxsec/direct_offload_test.go b/common/zxsec/direct_offload_test.go
-new file mode 100644
-index 0000000000000000000000000000000000000000..1bddf4b33ae52115f6a30445404e8c960cef0aa6
---- /dev/null
-+++ b/common/zxsec/direct_offload_test.go
-@@ -0,0 +1,375 @@
-+// SPDX-License-Identifier: MIT
-+package zxsec
-+
-+import (
-+	"context"
-+	"encoding/json"
-+	"net"
-+	"net/netip"
-+	"syscall"
-+	"testing"
-+	"testing/synctest"
-+	"time"
-+
-+	"github.com/sagernet/sing-box/adapter"
-+	C "github.com/sagernet/sing-box/constant"
-+	"github.com/sagernet/sing-box/route/rule"
-+	M "github.com/sagernet/sing/common/metadata"
-+	"github.com/stretchr/testify/require"
-+)
-+
-+func TestIsOffloadablePublicUnicastIP(t *testing.T) {
-+	allow := []string{
-+		"1.1.1.1",
-+		"8.8.8.8",
-+		"17.253.144.10",
-+		"119.29.29.29",
-+		"198.17.255.255",
-+		"198.20.0.1",
-+		"223.5.5.5",
-+		"::ffff:223.5.5.5",
-+		"2400:3200::1",
-+		"240e:97c:2f:1::1",
-+		"2606:4700:4700::1111",
-+	}
-+	for _, s := range allow {
-+		ip := netip.MustParseAddr(s)
-+		if !IsOffloadablePublicUnicastIP(ip) {
-+			t.Errorf("expected public unicast IP %s to be offloadable", s)
-+		}
-+	}
-+
-+	deny := []string{
-+		"0.0.0.0",
-+		"0.1.2.3",
-+		"10.0.0.1",
-+		"100.64.0.1",
-+		"100.127.255.254",
-+		"127.0.0.1",
-+		"169.254.1.1",
-+		"172.16.0.1",
-+		"172.31.255.254",
-+		"192.0.0.1",
-+		"192.0.2.1",
-+		"192.88.99.1",
-+		"192.168.1.1",
-+		"198.18.0.1",     // TUN subnet 198.18.0.0/30
-+		"198.18.0.55",    // Fake-IPv4
-+		"198.19.255.254", // Fake-IPv4 upper half
-+		"::ffff:198.18.0.8",
-+		"198.51.100.1",
-+		"203.0.113.1",
-+		"224.0.0.1",
-+		"240.0.0.1",
-+		"255.255.255.255",
-+		"::",
-+		"::1",
-+		"64:ff9b::1.1.1.1",
-+		"100::1",
-+		"2001::1",           // Teredo
-+		"2001:2::1",         // Benchmarking
-+		"2001:db8::1",       // Documentation
-+		"fc00::1",           // Fake-IPv6
-+		"fc00::1234",        // Fake-IPv6
-+		"fd00::1",           // LAN ULA
-+		"fdfe:dcba:9876::1", // TUN IPv6 subnet
-+		"fe80::1",
-+		"fe80::1%eth0",
-+		"2400:3200::1%eth0",
-+		"ff02::1",
-+	}
-+	for _, s := range deny {
-+		ip := netip.MustParseAddr(s)
-+		if IsOffloadablePublicUnicastIP(ip) {
-+			t.Errorf("expected non-public/reserved IP %s to be rejected", s)
-+		}
-+	}
-+	if IsOffloadablePublicUnicastIP(netip.Addr{}) {
-+		t.Fatal("expected invalid zero netip.Addr to be rejected")
-+	}
-+}
-+
-+func TestDestinationScopedRouteRule(t *testing.T) {
-+	for _, tc := range []struct {
-+		conditions string
-+		want       bool
-+	}{
-+		{`"domain":"apple.com"`, false},
-+		{`"domain_suffix":".cn"`, false},
-+		{`"ip_cidr":"223.5.5.0/24"`, true},
-+		{`"type":"logical","mode":"or","rules":[{"domain":"example.com"},{"ip_cidr":"1.1.1.1"}]`, false},
-+		{`"type":"logical","mode":"and","rules":[{"domain":"example.com"},{"port":80}]`, false},
-+		{`"domain_suffix":".cn","invert":true`, false},
-+		{`"domain":"example.com","port":80`, false},
-+		{`"port_range":"6881:6889"`, false},
-+		{`"source_ip_cidr":"192.168.1.50/32"`, false},
-+		{`"source_mac_address":"aa:bb:cc:dd:ee:ff"`, false},
-+		{`"source_port":5353`, false},
-+		{`"protocol":"quic"`, false},
-+		{`"network":"udp"`, false},
-+		{`"inbound":"mixed-in"`, false},
-+		{`"process_name":"curl"`, false},
-+		{`"package_name":"com.example.app"`, false},
-+		{`"user":"root"`, false},
-+		{`"user_id":1000`, false},
-+		{`"wifi_ssid":"HomeWiFi"`, false},
-+		{`"clash_mode":"direct"`, false},
-+	} {
-+		t.Run(tc.conditions, func(t *testing.T) {
-+			matched := directRoute(t, t.Context(), `{`+tc.conditions+`,"outbound":"direct"}`)
-+			require.Equal(t, tc.want, rule.IsDestinationScoped(&adapter.InboundContext{}, matched))
-+		})
-+	}
-+	require.False(t, rule.IsDestinationScoped(&adapter.InboundContext{}, nil))
-+	require.False(t, rule.IsDestinationScoped(&adapter.InboundContext{}, stubFlowRule{desc: "rule_set=geoip-cn"}))
-+}
-+
-+func TestDirectOffloadLRUDedupRefreshAndEviction(t *testing.T) {
-+	lru := newDirectOffloadLRU(15 * time.Minute)
-+	base := time.Unix(1_700_000_000, 0)
-+
-+	kHot := makeDirectIPKey(netip.MustParseAddr("17.253.144.10"))
-+	ok, evicted := lru.admit(kHot, base.UnixNano())
-+	if !ok || evicted {
-+		t.Fatalf("first admit failed: ok=%v evicted=%v", ok, evicted)
-+	}
-+	// Duplicate within 15m TTL must be skipped.
-+	ok, evicted = lru.admit(kHot, base.Add(14*time.Minute).UnixNano())
-+	if ok || evicted {
-+		t.Fatalf("duplicate within 15m should be skipped: ok=%v evicted=%v", ok, evicted)
-+	}
-+	// Re-admit after 15m TTL must succeed to refresh kernel 30m timeout.
-+	ok, evicted = lru.admit(kHot, base.Add(15*time.Minute+time.Second).UnixNano())
-+	if !ok || evicted {
-+		t.Fatalf("refresh after 15m should be admitted: ok=%v evicted=%v", ok, evicted)
-+	}
-+
-+	// Fill remaining 2047 slots (total 2048).
-+	for i := 1; i < directOffloadLRUCapacity; i++ {
-+		ip := netip.AddrFrom4([4]byte{11, byte((i >> 16) & 0xff), byte((i >> 8) & 0xff), byte(i & 0xff)})
-+		ok, evicted = lru.admit(makeDirectIPKey(ip), base.Add(16*time.Minute).UnixNano())
-+		if !ok || evicted {
-+			t.Fatalf("fill slot %d failed: ok=%v evicted=%v", i, ok, evicted)
-+		}
-+	}
-+	if lru.len() != directOffloadLRUCapacity {
-+		t.Fatalf("expected len=%d, got %d", directOffloadLRUCapacity, lru.len())
-+	}
-+
-+	// Touch kHot so slot #1 (11.0.0.1) becomes LRU tail.
-+	_, _ = lru.admit(kHot, base.Add(17*time.Minute).UnixNano())
-+
-+	// Entry #2049 must evict 11.0.0.1 while keeping kHot resident.
-+	kOverflow := makeDirectIPKey(netip.MustParseAddr("223.6.6.6"))
-+	ok, evicted = lru.admit(kOverflow, base.Add(17*time.Minute).UnixNano())
-+	if !ok || !evicted || lru.len() != directOffloadLRUCapacity {
-+		t.Fatalf("overflow admit mismatch: ok=%v evicted=%v len=%d", ok, evicted, lru.len())
-+	}
-+	// kHot must still be deduplicated (still in cache!).
-+	ok, _ = lru.admit(kHot, base.Add(18*time.Minute).UnixNano())
-+	if ok {
-+		t.Fatal("expected touched kHot to remain in LRU cache without eviction")
-+	}
-+	// Evicted 11.0.0.1 must be treated as a new miss.
-+	kFirstCold := makeDirectIPKey(netip.AddrFrom4([4]byte{11, 0, 0, 1}))
-+	ok, evicted = lru.admit(kFirstCold, base.Add(18*time.Minute).UnixNano())
-+	if !ok || !evicted {
-+		t.Fatalf("expected evicted 11.0.0.1 to re-insert as miss: ok=%v evicted=%v", ok, evicted)
-+	}
-+}
-+
-+type stubFlowOutbound struct {
-+	outboundType string
-+	tag          string
-+}
-+
-+func (s *stubFlowOutbound) Type() string                                   { return s.outboundType }
-+func (s *stubFlowOutbound) Tag() string                                    { return s.tag }
-+func (s *stubFlowOutbound) Network() []string                              { return []string{"tcp", "udp"} }
-+func (s *stubFlowOutbound) Dependencies() []string                         { return nil }
-+func (s *stubFlowOutbound) Start(adapter.StartStage, *adapter.Scope) error { return nil }
-+func (s *stubFlowOutbound) Close() error                                   { return nil }
-+func (s *stubFlowOutbound) DialContext(context.Context, string, M.Socksaddr) (net.Conn, error) {
-+	return nil, nil
-+}
-+func (s *stubFlowOutbound) ListenPacket(context.Context, M.Socksaddr) (net.PacketConn, error) {
-+	return nil, nil
-+}
-+
-+type stubFlowRule struct {
-+	desc string
-+}
-+
-+func (r stubFlowRule) Start() error                       { return nil }
-+func (r stubFlowRule) Close() error                       { return nil }
-+func (r stubFlowRule) Type() string                       { return "default" }
-+func (r stubFlowRule) Match(*adapter.InboundContext) bool { return true }
-+func (r stubFlowRule) Action() adapter.RuleAction         { return nil }
-+func (r stubFlowRule) String() string                     { return r.desc }
-+
-+func TestDirectFlowTrackerFiltering(t *testing.T) {
-+	synctest.Test(t, func(t *testing.T) {
-+		dev := &mockNPUDirectTransport{}
-+		mgr := newDirectOffloadManager(true, directOffloadRefreshTTL, func() (npuBatchTransport, error) { return dev, nil })
-+		defer mgr.stop()
-+
-+		tracker := &directFlowTracker{mgr: mgr}
-+		directOB := &stubFlowOutbound{outboundType: C.TypeDirect, tag: "DIRECT"}
-+		otherOB := &stubFlowOutbound{outboundType: "other", tag: "OTHER"}
-+		groupOB := &stubFlowOutbound{outboundType: C.TypeSelector, tag: "GROUP"}
-+
-+		c1, c2 := net.Pipe()
-+		defer c1.Close()
-+		defer c2.Close()
-+
-+		ip1 := netip.MustParseAddr("17.253.144.10")
-+		_ = tracker.RoutedConnection(context.Background(), c1, adapter.InboundContext{
-+			InboundType:   C.TypeTProxy,
-+			Destination:   M.SocksaddrFrom(ip1, 443),
-+			RouteRule:     "ip_cidr=17.253.144.10",
-+			OutboundChain: []adapter.Outbound{directOB},
-+		}, directRoute(t, t.Context(), `{"ip_cidr":"17.253.144.10","outbound":"direct"}`), directOB)
-+
-+		ip2 := netip.MustParseAddr("2400:3200::1")
-+		_ = tracker.RoutedFlow(context.Background(), adapter.InboundContext{
-+			InboundType:   C.TypeTun,
-+			Destination:   M.SocksaddrFrom(ip2, 0),
-+			OutboundChain: []adapter.Outbound{directOB},
-+		}, directRoute(t, t.Context(), `{"ip_cidr":"2400:3200::1","outbound":"direct"}`), directOB)
-+
-+		_ = tracker.RoutedConnection(context.Background(), c1, adapter.InboundContext{
-+			InboundType:   C.TypeTProxy,
-+			Destination:   M.SocksaddrFrom(netip.MustParseAddr("1.1.1.1"), 443),
-+			OutboundChain: []adapter.Outbound{otherOB},
-+		}, nil, otherOB)
-+
-+		_ = tracker.RoutedConnection(context.Background(), c1, adapter.InboundContext{
-+			InboundType:   C.TypeTProxy,
-+			Destination:   M.SocksaddrFrom(netip.MustParseAddr("8.8.8.8"), 443),
-+			OutboundChain: []adapter.Outbound{groupOB, directOB},
-+		}, nil, groupOB)
-+
-+		_ = tracker.RoutedConnection(context.Background(), c1, adapter.InboundContext{
-+			InboundType:   C.TypeTProxy,
-+			FakeIP:        true,
-+			Destination:   M.SocksaddrFrom(netip.MustParseAddr("17.253.144.11"), 443),
-+			OutboundChain: []adapter.Outbound{directOB},
-+		}, nil, directOB)
-+
-+		_ = tracker.RoutedPacketConnection(context.Background(), nil, adapter.InboundContext{
-+			InboundType:              C.TypeTun,
-+			Destination:              M.SocksaddrFrom(netip.MustParseAddr("223.5.5.5"), 53),
-+			RouteOriginalDestination: M.SocksaddrFrom(netip.MustParseAddr("223.6.6.6"), 53),
-+			OutboundChain:            []adapter.Outbound{directOB},
-+		}, nil, directOB)
-+
-+		synctest.Wait()
-+		require.Equal(t, uint64(2), mgr.snapshot().NPUSubmitted)
-+		require.Equal(t, map[netip.Addr]uint16{ip1: npuDirectHTTimeoutSec, ip2: npuDirectHTTimeoutSec}, dev.pushed)
-+	})
-+}
-+
-+type mockNPUDirectTransport struct {
-+	failErr error
-+	closed  bool
-+	pushed  map[netip.Addr]uint16
-+}
-+
-+func (m *mockNPUDirectTransport) PushDirectBatch(addrs []netip.Addr, ttlSec uint16) error {
-+	if m.failErr != nil {
-+		return m.failErr
-+	}
-+	if m.pushed == nil {
-+		m.pushed = make(map[netip.Addr]uint16)
-+	}
-+	for _, a := range addrs {
-+		m.pushed[a] = ttlSec
-+	}
-+	return nil
-+}
-+
-+func (m *mockNPUDirectTransport) Close() error {
-+	m.closed = true
-+	return nil
-+}
-+
-+func TestDirectOffloadBoundedBatch(t *testing.T) {
-+	synctest.Test(t, func(t *testing.T) {
-+		dev := &mockNPUDirectTransport{}
-+		m := newDirectOffloadManager(true, directOffloadRefreshTTL, func() (npuBatchTransport, error) { return dev, nil })
-+		for i := 0; i < directOffloadBatchMaxElems+1; i++ {
-+			m.queue <- makeDirectIPKey(netip.AddrFrom4([4]byte{11, 0, 0, byte(i + 1)}))
-+		}
-+		m.ensureWorkerStarted()
-+		synctest.Wait()
-+		m.stop()
-+		<-m.doneCh
-+		require.True(t, dev.closed)
-+		require.Len(t, dev.pushed, directOffloadBatchMaxElems+1)
-+		require.Equal(t, uint64(2), m.snapshot().NPUBatchesSent)
-+	})
-+}
-+
-+func TestNativeNPUReportsSubmissions(t *testing.T) {
-+	synctest.Test(t, func(t *testing.T) {
-+		dev := &mockNPUDirectTransport{}
-+		m := newDirectOffloadManager(true, directOffloadRefreshTTL, func() (npuBatchTransport, error) { return dev, nil })
-+		defer m.stop()
-+		ip := netip.MustParseAddr("8.8.8.8")
-+		m.record("tun", false, 1, true, ip, netip.MustParseAddr("2606:4700:4700::1111"))
-+		synctest.Wait()
-+		time.Sleep(directOffloadRefreshTTL)
-+		m.record("tun", false, 1, true, ip)
-+		synctest.Wait()
-+		require.Len(t, dev.pushed, 2)
-+		data, err := json.Marshal(m.snapshot())
-+		require.NoError(t, err)
-+		var fields map[string]any
-+		require.NoError(t, json.Unmarshal(data, &fields))
-+		require.Equal(t, 0.0, fields["npu_elements_synced"])
-+		require.Equal(t, 3.0, fields["npu_elements_submitted"])
-+		require.Equal(t, 0.0, fields["elements_synced"])
-+		require.Equal(t, 0.0, fields["netlink_errors"])
-+		require.Equal(t, 0.0, fields["batches_sent"])
-+	})
-+}
-+
-+func TestNativeNPURetry(t *testing.T) {
-+	for _, failure := range []string{"open", "submit"} {
-+		t.Run(failure, func(t *testing.T) {
-+			synctest.Test(t, func(t *testing.T) {
-+				dev := &mockNPUDirectTransport{}
-+				attempts := 0
-+				m := newDirectOffloadManager(true, directOffloadRefreshTTL, func() (npuBatchTransport, error) {
-+					attempts++
-+					if attempts == 1 {
-+						if failure == "open" {
-+							return nil, syscall.ENODEV
-+						}
-+						return &mockNPUDirectTransport{failErr: syscall.EIO}, nil
-+					}
-+					return dev, nil
-+				})
-+				defer m.stop()
-+				ip4 := netip.MustParseAddr("8.8.8.8")
-+				ip6 := netip.MustParseAddr("2606:4700:4700::1111")
-+				m.record("tun", false, 1, true, ip4)
-+				synctest.Wait()
-+				require.Equal(t, uint64(1), m.snapshot().NPUIoctlErrors)
-+				time.Sleep(time.Second)
-+				m.record("tun", false, 1, true, ip6)
-+				synctest.Wait()
-+				require.Equal(t, 1, attempts)
-+				require.Equal(t, uint64(1), m.snapshot().BackoffSkips)
-+				time.Sleep(2 * time.Second)
-+				m.record("tun", false, 1, true, ip4, ip6)
-+				synctest.Wait()
-+				require.Contains(t, dev.pushed, ip4)
-+				require.Contains(t, dev.pushed, ip6)
-+				m.record("tun", false, 1, true, ip4, ip6)
-+				synctest.Wait()
-+				require.Equal(t, uint64(2), m.snapshot().DedupSkipped)
-+			})
-+		})
-+	}
-+}
-diff --git a/common/zxsec/direct_scope_test.go b/common/zxsec/direct_scope_test.go
-new file mode 100644
-index 0000000000000000000000000000000000000000..5887b1590f7bba12f095d8c0e3aa52a13dedd8be
---- /dev/null
-+++ b/common/zxsec/direct_scope_test.go
-@@ -0,0 +1,109 @@
-+// SPDX-License-Identifier: MIT
-+package zxsec
-+
-+import (
-+	"context"
-+	"testing"
-+
-+	"github.com/sagernet/sing-box/adapter"
-+	C "github.com/sagernet/sing-box/constant"
-+	"github.com/sagernet/sing-box/option"
-+	"github.com/sagernet/sing-box/route/rule"
-+	"github.com/sagernet/sing/common/json"
-+	M "github.com/sagernet/sing/common/metadata"
-+	"github.com/sagernet/sing/service"
-+	"github.com/stretchr/testify/require"
-+)
-+
-+type directTestRouter struct {
-+	adapter.Router
-+	set adapter.RuleSet
-+}
-+
-+func (r directTestRouter) RuleSet(tag string) (adapter.RuleSet, bool) {
-+	return r.set, r.set.Name() == tag
-+}
-+
-+func TestDirectFlowRuleSetScope(t *testing.T) {
-+	t.Setenv("SINGBOX_NO_DIRECT_OFFLOAD", "")
-+	t.Setenv("PRISM_NO_DIRECT_OFFLOAD", "")
-+	const bySource = `{"rule_set":"clients","rule_set_ip_cidr_match_source":true,"outbound":"direct"}`
-+	const byDestination = `{"rule_set":"clients","outbound":"direct"}`
-+	const ipSet = `[{"ip_cidr":"1.1.1.1/32"}]`
-+	for _, tc := range []struct {
-+		name, members, route, fallback, secondOutbound string
-+		enqueued                                       uint64
-+	}{
-+		{"source override", `[{"ip_cidr":"192.168.1.10/32"}]`, bySource, "proxy", "proxy", 0},
-+		{"source in set", `[{"source_ip_cidr":"192.168.1.10/32"}]`, byDestination, "proxy", "proxy", 0},
-+		{"logical source", `[{"ip_cidr":"192.168.1.10/32"}]`,
-+			`{"type":"logical","mode":"and","rules":[{"rule_set":"clients","rule_set_ip_cidr_match_source":true},{"ip_cidr":"1.1.1.1"}],"outbound":"direct"}`, "proxy", "proxy", 0},
-+		{"proxy before direct", `[{"ip_cidr":"192.168.1.11/32"}]`,
-+			`{"rule_set":"clients","rule_set_ip_cidr_match_source":true,"outbound":"proxy"}`, "direct", "proxy", 0},
-+		{"destination", ipSet, byDestination, "proxy", "direct", 1},
-+		{"IP miss before direct", ipSet, `{"ip_cidr":"8.8.8.8","outbound":"proxy"}`, "direct", "direct", 1},
-+		{"inline proxy before direct", ipSet, `{"source_ip_cidr":"192.168.1.11/32","outbound":"proxy"}`, "direct", "proxy", 0},
-+		{"source plus set proxy before direct", ipSet, `{"source_ip_cidr":"192.168.1.11/32","rule_set":"clients","outbound":"proxy"}`, "direct", "proxy", 0},
-+		{"inverted source before direct", ipSet, `{"invert":true,"source_ip_cidr":"192.168.1.10/32","outbound":"proxy"}`, "direct", "proxy", 0},
-+		{"source port before direct", ipSet, `{"source_port":30001,"outbound":"proxy"}`, "direct", "proxy", 0},
-+		{"protocol before direct", ipSet, `{"protocol":"quic","outbound":"proxy"}`, "direct", "proxy", 0},
-+		{"same IP different domains", ipSet, `{"domain":"direct.example","outbound":"direct"}`, "proxy", "proxy", 0},
-+		{"domain before direct", ipSet, `{"domain":"proxy.example","outbound":"proxy"}`, "direct", "proxy", 0},
-+		{"domain in set", `[{"domain":"direct.example"}]`, byDestination, "proxy", "proxy", 0},
-+		{"logical proxy before direct", ipSet,
-+			`{"type":"logical","mode":"and","rules":[{"ip_cidr":"1.1.1.1"},{"source_port":30001}],"outbound":"proxy"}`, "direct", "proxy", 0},
-+	} {
-+		t.Run(tc.name, func(t *testing.T) {
-+			var members option.PlainRuleSet
-+			require.NoError(t, json.UnmarshalContext(t.Context(), []byte(`{"rules":`+tc.members+`}`), &members))
-+			set, err := rule.NewLocalRuleSet(t.Context(), nil, "clients", option.RuleSet{Type: C.RuleSetTypeInline, InlineOptions: members})
-+			require.NoError(t, err)
-+			ctx := service.ContextWith[adapter.Router](t.Context(), directTestRouter{set: set})
-+			first := directRoute(t, ctx, tc.route)
-+			fallback := directRoute(t, ctx, `{"ip_cidr":"1.1.1.1","outbound":"`+tc.fallback+`"}`)
-+
-+			mgr := newDirectOffloadManager(true, directOffloadRefreshTTL, func() (npuBatchTransport, error) {
-+				return &mockNPUDirectTransport{}, nil
-+			})
-+			mgr.ensureWorkerStarted()
-+			defer func() {
-+				mgr.stop()
-+				<-mgr.doneCh
-+			}()
-+			tracker := &directFlowTracker{mgr: mgr}
-+			for i, client := range []string{"192.168.1.10", "192.168.1.11"} {
-+				metadata := adapter.InboundContext{
-+					InboundType: C.TypeTProxy,
-+					Source:      M.ParseSocksaddrHostPort(client, uint16(30000+i)),
-+					Domain:      []string{"direct.example", "proxy.example"}[i],
-+					Protocol:    []string{"tls", "quic"}[i],
-+					Destination: M.ParseSocksaddr("1.1.1.1:443"),
-+				}
-+				route := first
-+				if !route.Match(&metadata) {
-+					metadata.ResetRuleCache()
-+					route = fallback
-+					require.True(t, route.Match(&metadata))
-+				}
-+				outbound := route.Action().(*rule.RuleActionRoute).Outbound
-+				if outbound == "direct" {
-+					metadata.RouteRule = route.String()
-+					tracker.RoutedConnection(ctx, nil, metadata, route, &stubFlowOutbound{outboundType: C.TypeDirect, tag: outbound})
-+				}
-+				require.Equal(t, []string{"direct", tc.secondOutbound}[i], outbound, "source %s", client)
-+			}
-+			require.Equal(t, tc.enqueued, mgr.snapshot().Enqueued, "global direct entries for 1.1.1.1")
-+		})
-+	}
-+}
-+
-+func directRoute(t *testing.T, ctx context.Context, config string) adapter.Rule {
-+	t.Helper()
-+	var options option.Rule
-+	require.NoError(t, json.UnmarshalContext(ctx, []byte(config), &options))
-+	route, err := rule.NewRule(ctx, nil, options, true)
-+	require.NoError(t, err)
-+	require.NoError(t, route.Start())
-+	t.Cleanup(func() { require.NoError(t, route.Close()) })
-+	return route
-+}
-diff --git a/common/zxsec/direct_tracker.go b/common/zxsec/direct_tracker.go
-new file mode 100644
-index 0000000000000000000000000000000000000000..9df9a16ef359b8dffca0facb6f95624da3611a11
---- /dev/null
-+++ b/common/zxsec/direct_tracker.go
-@@ -0,0 +1,64 @@
-+// SPDX-License-Identifier: MIT
-+package zxsec
-+
-+import (
-+	"context"
-+	"net"
-+	"strings"
-+
-+	"github.com/sagernet/sing-box/adapter"
-+	C "github.com/sagernet/sing-box/constant"
-+	"github.com/sagernet/sing-box/route/rule"
-+	"github.com/sagernet/sing-tun"
-+	N "github.com/sagernet/sing/common/network"
-+)
-+
-+var _ adapter.ConnectionTracker = (*directFlowTracker)(nil)
-+
-+type directFlowTracker struct {
-+	mgr *directOffloadManager
-+}
-+
-+// NewDirectFlowTracker returns an adapter.ConnectionTracker that records
-+// eligible public direct real-IP destinations for NPU direct offload.
-+func NewDirectFlowTracker() adapter.ConnectionTracker {
-+	return &directFlowTracker{mgr: defaultDirectOffload}
-+}
-+
-+func (t *directFlowTracker) RoutedConnection(_ context.Context, conn net.Conn, metadata adapter.InboundContext, matchedRule adapter.Rule, matchOutbound adapter.Outbound) net.Conn {
-+	t.observe(&metadata, matchedRule, matchOutbound)
-+	return conn
-+}
-+
-+func (t *directFlowTracker) RoutedPacketConnection(_ context.Context, conn N.PacketConn, metadata adapter.InboundContext, matchedRule adapter.Rule, matchOutbound adapter.Outbound) N.PacketConn {
-+	t.observe(&metadata, matchedRule, matchOutbound)
-+	return conn
-+}
-+
-+func (t *directFlowTracker) RoutedFlow(_ context.Context, metadata adapter.InboundContext, matchedRule adapter.Rule, matchOutbound adapter.Outbound) tun.FlowTracker {
-+	t.observe(&metadata, matchedRule, matchOutbound)
-+	return nil
-+}
-+
-+func isUnboundStandardDirectTag(tag string) bool {
-+	return tag == "" || strings.EqualFold(tag, "direct") || strings.EqualFold(tag, "prism-direct")
-+}
-+
-+func (t *directFlowTracker) observe(metadata *adapter.InboundContext, matchedRule adapter.Rule, matchOutbound adapter.Outbound) {
-+	if t == nil || t.mgr == nil || directOffloadDisabledByEnv() {
-+		return
-+	}
-+	if metadata == nil || matchOutbound == nil || matchOutbound.Type() != C.TypeDirect || !isUnboundStandardDirectTag(matchOutbound.Tag()) {
-+		return
-+	}
-+	if metadata.FakeIP || metadata.RouteOriginalDestination.IsValid() || !metadata.Destination.Addr.IsValid() {
-+		return
-+	}
-+	t.mgr.record(
-+		metadata.InboundType,
-+		metadata.FakeIP,
-+		len(metadata.OutboundChain),
-+		rule.IsDestinationScoped(metadata, matchedRule),
-+		metadata.Destination.Addr,
-+	)
-+}
 diff --git a/common/zxsec/linux.go b/common/zxsec/linux.go
 new file mode 100644
-index 0000000000000000000000000000000000000000..403fb36108ae158bf2fe53a6d067c05eb47a8630
+index 0000000000000000000000000000000000000000..5794c5d7e411f9de335b21cc3dd9cbea4cd54240
 --- /dev/null
 +++ b/common/zxsec/linux.go
-@@ -0,0 +1,215 @@
+@@ -0,0 +1,135 @@
 +//go:build linux
 +
 +// SPDX-License-Identifier: MIT
@@ -3712,49 +2523,10 @@ index 0000000000000000000000000000000000000000..403fb36108ae158bf2fe53a6d067c05e
 +	"hash"
 +	"io"
 +	"os"
-+	"path/filepath"
 +	"syscall"
-+	"unsafe"
 +
 +	"zte/zx279133sec"
 +)
-+
-+const (
-+	zteNPUCtlDevPath       = "/dev/zx279133-ctl"
-+	zteNPUCtlVersion       = 2
-+	zteNPUTunOpSetCmd      = 1
-+	zteNPUTunCmdMax        = 512
-+	zteNPUCtlIocTunOpLinux = uintptr(0xc2604e0a) // _IOWR('N', 0x0a, struct zte_npu_tun_op_req [608B])
-+)
-+
-+// zteNPUTunOpReq mirrors UAPI struct zte_npu_tun_op_req (608 bytes) from zte_npu_ctl.h.
-+type zteNPUTunOpReq struct {
-+	Version          uint32
-+	Op               uint32
-+	Flags            uint32
-+	Reserved0        uint32
-+	Enabled          uint8
-+	Active           uint8
-+	AutoDiscover     uint8
-+	RouteFIB         uint8
-+	PPUArmed         uint8
-+	RSSIsolated      uint8
-+	ESPRSSActive     uint8
-+	DevCount         uint8
-+	RXXmitPackets    uint64
-+	RXXmitBytes      uint64
-+	RXCsumValid      uint64
-+	RXRouteHits      uint64
-+	RXBypassHits     uint64
-+	RXRingDrops      uint64
-+	RXFallbacks      uint64
-+	RXESPHashPackets uint64
-+	CmdLen           uint32
-+	Reserved         uint32
-+	Cmd              [zteNPUTunCmdMax]byte
-+}
-+
-+var _ [608]byte = [unsafe.Sizeof(zteNPUTunOpReq{})]byte{}
 +
 +type realZXSecBackend struct {
 +	dev *zx279133sec.Device
@@ -3867,47 +2639,6 @@ index 0000000000000000000000000000000000000000..403fb36108ae158bf2fe53a6d067c05e
 +		return h, true, nil
 +	}
 +	return h, false, syscall.ENOSPC
-+}
-+
-+func syncNPUTunDevice(cmd string) error {
-+	if len(cmd) == 0 || len(cmd) > zteNPUTunCmdMax {
-+		return zx279133sec.ErrInvalidArg
-+	}
-+	matches, _ := filepath.Glob("/sys/bus/platform/devices/*.ethernet/npu_tun")
-+	for _, sysfsPath := range matches {
-+		if err := os.WriteFile(sysfsPath, []byte(cmd+"\n"), 0o600); err == nil {
-+			return nil
-+		}
-+	}
-+	return syncNPUTunDeviceIoctl(cmd)
-+}
-+
-+func syncNPUTunDeviceIoctl(cmd string) error {
-+	fd, err := syscall.Open(zteNPUCtlDevPath, syscall.O_RDWR|syscall.O_CLOEXEC, 0)
-+	if err != nil {
-+		return err
-+	}
-+	defer syscall.Close(fd)
-+
-+	var req zteNPUTunOpReq
-+	req.Version = zteNPUCtlVersion
-+	req.Op = zteNPUTunOpSetCmd
-+	req.Flags = 0
-+	req.Reserved0 = 0
-+	req.CmdLen = uint32(len(cmd))
-+	copy(req.Cmd[:len(cmd)], cmd)
-+
-+	_, _, errno := syscall.Syscall(
-+		syscall.SYS_IOCTL,
-+		uintptr(fd),
-+		zteNPUCtlIocTunOpLinux,
-+		uintptr(unsafe.Pointer(&req)),
-+	)
-+	clear(req.Cmd[:])
-+	if errno != 0 {
-+		return errno
-+	}
-+	return nil
 +}
 +
 +func readSystemMemTotalKiB() uint64 {
@@ -4147,10 +2878,10 @@ index 0000000000000000000000000000000000000000..47273393dc7011fca6211b565deb360d
 +}
 diff --git a/common/zxsec/other.go b/common/zxsec/other.go
 new file mode 100644
-index 0000000000000000000000000000000000000000..996aede359e81f5351fe1acabfdc4a60c9360a8a
+index 0000000000000000000000000000000000000000..121305a04e75635f801ccd261c04c45a0a29dcf1
 --- /dev/null
 +++ b/common/zxsec/other.go
-@@ -0,0 +1,22 @@
+@@ -0,0 +1,18 @@
 +//go:build !linux
 +
 +// SPDX-License-Identifier: MIT
@@ -4164,10 +2895,6 @@ index 0000000000000000000000000000000000000000..996aede359e81f5351fe1acabfdc4a60
 +
 +func openPlatformZXSecBackend() (zxsecBackend, error) {
 +	return nil, zx279133sec.ErrUnavailable
-+}
-+
-+func syncNPUTunDevice(_ string) error {
-+	return zx279133sec.ErrUnavailable
 +}
 +
 +func readSystemMemTotalKiB() uint64 {
@@ -4541,10 +3268,10 @@ index 0000000000000000000000000000000000000000..82de799115053ab8bed8cfd833caf546
 +}
 diff --git a/common/zxsec/state.go b/common/zxsec/state.go
 new file mode 100644
-index 0000000000000000000000000000000000000000..e6a85f36907901fb2c8b5f6e2bf8e82c0dab23b7
+index 0000000000000000000000000000000000000000..01619a44426d1f8fc4e7171607ba8194da16c3e3
 --- /dev/null
 +++ b/common/zxsec/state.go
-@@ -0,0 +1,200 @@
+@@ -0,0 +1,149 @@
 +// SPDX-License-Identifier: MIT
 +package zxsec
 +
@@ -4610,7 +3337,6 @@ index 0000000000000000000000000000000000000000..e6a85f36907901fb2c8b5f6e2bf8e82c
 +	if zx279133sec.DisabledByEnv() {
 +		zxsecDisabled.Store(true)
 +		zxsecSetBackend(nil)
-+		zx279133sec.OnApplyConfigHook = nil
 +		clearZXSecHooks()
 +		setZXSecTLS13AESPreferred(false)
 +		log.Info("[ZXSEC] disabled by environment, running 100% pure software crypto")
@@ -4618,7 +3344,6 @@ index 0000000000000000000000000000000000000000..e6a85f36907901fb2c8b5f6e2bf8e82c
 +	}
 +
 +	zxsecDisabled.Store(false)
-+	zx279133sec.OnApplyConfigHook = onZXSecApplyConfig
 +
 +	if openFn == nil {
 +		zxsecSetBackend(nil)
@@ -4676,37 +3401,6 @@ index 0000000000000000000000000000000000000000..e6a85f36907901fb2c8b5f6e2bf8e82c
 +	))
 +}
 +
-+func onZXSecApplyConfig(tunEnabled bool, tunDevice string) {
-+	if zx279133sec.DisabledByEnv() || zxsecDisabled.Load() {
-+		return
-+	}
-+	st := currentZXSecStats()
-+	tlsSt := currentZXSecTLSStats()
-+	dirSt := currentZXSecDirectOffloadStats()
-+	if tunEnabled && isValidLinuxIfName(tunDevice) {
-+		_ = syncNPUTunDevice("dev=" + tunDevice)
-+	}
-+	log.Debug(fmt.Sprintf(
-+		"[ZXSEC] config applied: tun_enabled=%v tun_dev=%q active_hw_sessions=%d allocated=%d released=%d enospc=%d tls_ok=%d(gcm=%d,cbc=%d) ktls_tx=%d ktls_rx=%d ktls_fb=%d key_updates=%d vision_rel=%d/%d direct_submitted=%d",
-+		tunEnabled,
-+		tunDevice,
-+		st.ActiveSessions,
-+		st.TotalAllocated,
-+		st.TotalReleased,
-+		st.ENOSPCFallbacks,
-+		tlsSt.UpgradeOKGCM+tlsSt.UpgradeOKCBC,
-+		tlsSt.UpgradeOKGCM,
-+		tlsSt.UpgradeOKCBC,
-+		tlsSt.KTLSTXUpgraded,
-+		tlsSt.KTLSRXUpgraded,
-+		tlsSt.KTLSFallbackPD1,
-+		tlsSt.KeyUpdateReupgrades,
-+		tlsSt.VisionDirectTXReleases,
-+		tlsSt.VisionDirectRXReleases,
-+		dirSt.NPUSubmitted,
-+	))
-+}
-+
 +func isZXSecEnvFlagTrue(name string) bool {
 +	v := strings.TrimSpace(os.Getenv(name))
 +	return v == "1" || strings.EqualFold(v, "true") || strings.EqualFold(v, "yes")
@@ -4726,24 +3420,6 @@ index 0000000000000000000000000000000000000000..e6a85f36907901fb2c8b5f6e2bf8e82c
 +		return false
 +	}
 +	return zx279133sec.ProbeKTLSAvailable()
-+}
-+
-+func isValidLinuxIfName(name string) bool {
-+	if len(name) == 0 || len(name) >= 16 {
-+		return false
-+	}
-+	for i := 0; i < len(name); i++ {
-+		c := name[i]
-+		switch {
-+		case c >= 'a' && c <= 'z':
-+		case c >= 'A' && c <= 'Z':
-+		case c >= '0' && c <= '9':
-+		case c == '-' || c == '_' || c == '.':
-+		default:
-+			return false
-+		}
-+	}
-+	return true
 +}
 diff --git a/common/zxsec/tls_direct.go b/common/zxsec/tls_direct.go
 new file mode 100644
@@ -6017,10 +4693,10 @@ index 0000000000000000000000000000000000000000..71ae7ab709abd26d94d519b9dd550352
 +}
 diff --git a/common/zxsec/zxsec_backend_test.go b/common/zxsec/zxsec_backend_test.go
 new file mode 100644
-index 0000000000000000000000000000000000000000..73334561e91d34ff577ab26ad5427951f2be6108
+index 0000000000000000000000000000000000000000..5969c6c0373afaf495d5a622cf1b26d0671794dc
 --- /dev/null
 +++ b/common/zxsec/zxsec_backend_test.go
-@@ -0,0 +1,469 @@
+@@ -0,0 +1,474 @@
 +// SPDX-License-Identifier: MIT
 +package zxsec
 +
@@ -6031,6 +4707,7 @@ index 0000000000000000000000000000000000000000..73334561e91d34ff577ab26ad5427951
 +	"crypto/hmac"
 +	"crypto/sha256"
 +	"hash"
++	"io"
 +	"net"
 +	"sync/atomic"
 +	"syscall"
@@ -6267,8 +4944,10 @@ index 0000000000000000000000000000000000000000..73334561e91d34ff577ab26ad5427951
 +		t.Fatalf("FastNewHMACSHA256: %v", err)
 +	}
 +	_, _ = hm.Write(msg)
-+	if len(hm.Sum(nil)) != 32 {
-+		t.Fatalf("unexpected HMAC digest size")
++	ref := hmac.New(sha256.New, key16)
++	ref.Write(msg)
++	if !hmac.Equal(hm.Sum(nil), ref.Sum(nil)) {
++		t.Fatal("HMAC mismatch")
 +	}
 +
 +	st := currentZXSecStats()
@@ -6282,6 +4961,9 @@ index 0000000000000000000000000000000000000000..73334561e91d34ff577ab26ad5427951
 +		t.Fatalf("ENOSPC fallback NewAESGCM failed: %v", err)
 +	}
 +	swCT := swAEAD.Seal(nil, nonce12, msg, nil)
++	if want := aead.Seal(nil, nonce12, msg, nil); !bytes.Equal(swCT, want) {
++		t.Fatal("software and hardware GCM results differ")
++	}
 +	swPT, err := swAEAD.Open(nil, nonce12, swCT, nil)
 +	if err != nil || !bytes.Equal(swPT, msg) {
 +		t.Fatalf("ENOSPC software fallback roundtrip failed: %v", err)
@@ -6347,18 +5029,14 @@ index 0000000000000000000000000000000000000000..73334561e91d34ff577ab26ad5427951
 +	if _, err := wrapped.Write([]byte("vmess-tx")); err != nil {
 +		t.Fatalf("vmess write: %v", err)
 +	}
-+	rb := make([]byte, 16)
-+	if _, err := wrapped.Read(rb); err != nil {
-+		t.Fatalf("vmess read: %v", err)
++	if be.active.Load() != 1 || txHolder.cipher == txGCM || rxHolder.cipher != rxGCM {
++		t.Fatal("first write must upgrade only the writer")
 +	}
-+
-+	if _, ok := txHolder.cipher.(*trackedZXSecAEAD); !ok {
-+		t.Fatalf("expected VMess writer cipher upgraded to *trackedZXSecAEAD, got %T", txHolder.cipher)
++	rb := make([]byte, len("vmess-tx"))
++	if _, err := io.ReadFull(wrapped, rb); err != nil || string(rb) != "vmess-tx" {
++		t.Fatalf("VMess echo=%q, err=%v", rb, err)
 +	}
-+	if _, ok := rxHolder.cipher.(*trackedZXSecAEAD); !ok {
-+		t.Fatalf("expected VMess reader cipher upgraded to *trackedZXSecAEAD, got %T", rxHolder.cipher)
-+	}
-+	if currentZXSecStats().ActiveSessions != 2 {
++	if rxHolder.cipher == rxGCM || be.active.Load() != 2 || currentZXSecStats().ActiveSessions != 2 {
 +		t.Fatalf("expected 2 active VMess sessions, got %d", currentZXSecStats().ActiveSessions)
 +	}
 +
@@ -6369,6 +5047,7 @@ index 0000000000000000000000000000000000000000..73334561e91d34ff577ab26ad5427951
 +}
 +
 +func TestZXSecEnvDisablement(t *testing.T) {
++	t.Cleanup(func() { initZXSecWithOpener(nil) })
 +	for _, envKey := range []string{"SINGBOX_NO_HW_SEC", "PRISM_NO_HW_SEC", "MIHOMO_NO_HW_SEC"} {
 +		t.Run(envKey, func(t *testing.T) {
 +			t.Setenv("SINGBOX_NO_HW_SEC", "")
@@ -6376,11 +5055,11 @@ index 0000000000000000000000000000000000000000..73334561e91d34ff577ab26ad5427951
 +			t.Setenv("MIHOMO_NO_HW_SEC", "")
 +			t.Setenv(envKey, "1")
 +
-+			be := newMockZXSecBackend()
 +			initZXSecWithOpener(func() (zxsecBackend, error) {
-+				return be, nil
++				t.Fatal("disabled hardware backend was opened")
++				return nil, nil
 +			})
-+			if !zx279133sec.DisabledByEnv() {
++			if !zx279133sec.DisabledByEnv() || zx279133sec.HardwareAESPreferred() {
 +				t.Fatalf("%s=1 did not report DisabledByEnv()", envKey)
 +			}
 +			snap, ok := zx279133sec.GetTelemetrySnapshot().(zxsecFullTelemetry)
@@ -6411,15 +5090,18 @@ index 0000000000000000000000000000000000000000..73334561e91d34ff577ab26ad5427951
 +		wantSetGC bool
 +		wantGC    int
 +		wantSetM  bool
-+		wantMiB   int64
++		wantBytes int64
 +	}{
-+		{"128M-router", 120 * 1024, false, false, "", "", "", true, 40, true, 24},
-+		{"256M-F7005MV3", 242 * 1024, false, false, "", "", "", true, 50, true, 36},
-+		{"512M-G7615V2", 496 * 1024, false, false, "", "", "", true, 50, true, 56},
-+		{"1G-G7715V5", 990 * 1024, false, false, "", "", "", true, 65, true, 96},
++		{"128M-router", 120 * 1024, false, false, "", "", "", true, 40, true, memLimit128Bytes},
++		{"256M-F7005MV3", 242 * 1024, false, false, "", "", "", true, 50, true, memLimit256Bytes},
++		{"512M-G7615V2", 496 * 1024, false, false, "", "", "", true, 50, true, memLimit512Bytes},
++		{"1G-G7715V5", 990 * 1024, false, false, "", "", "", true, 65, true, memLimit1GBytes},
 +		{"4G-desktop-noop", 4096 * 1024, false, false, "", "", "", false, 0, false, 0},
 +		{"respect-env-gomemlimit", 242 * 1024, false, false, "", "40MiB", "", true, 50, false, 0},
-+		{"respect-config-gc", 496 * 1024, true, false, "", "", "", false, 0, true, 56},
++		{"respect-config-gc", 496 * 1024, true, false, "", "", "", false, 0, true, memLimit512Bytes},
++		{"respect-env-gogc", memClass128ThresholdKiB, false, false, "off", "", "", false, 0, true, memLimit128Bytes},
++		{"respect-config-limit", memClass128ThresholdKiB + 1, false, true, "", "", "", true, 50, false, 0},
++		{"unknown-memory", 0, false, false, "", "", "", false, 0, false, 0},
 +		{"disabled-by-env", 242 * 1024, false, false, "", "", "1", false, 0, false, 0},
 +	}
 +
@@ -6429,9 +5111,8 @@ index 0000000000000000000000000000000000000000..73334561e91d34ff577ab26ad5427951
 +			if d.SetGC != tc.wantSetGC || d.GCPercent != tc.wantGC {
 +				t.Fatalf("GC mismatch: got (%v, %d), want (%v, %d)", d.SetGC, d.GCPercent, tc.wantSetGC, tc.wantGC)
 +			}
-+			gotMiB := d.MemLimitBytes / (1024 * 1024)
-+			if d.SetMemLimit != tc.wantSetM || gotMiB != tc.wantMiB {
-+				t.Fatalf("MemLimit mismatch: got (%v, %dMiB), want (%v, %dMiB)", d.SetMemLimit, gotMiB, tc.wantSetM, tc.wantMiB)
++			if d.SetMemLimit != tc.wantSetM || d.MemLimitBytes != tc.wantBytes {
++				t.Fatalf("memory limit = (%v,%d), want (%v,%d)", d.SetMemLimit, d.MemLimitBytes, tc.wantSetM, tc.wantBytes)
 +			}
 +		})
 +	}
@@ -6448,7 +5129,7 @@ index 0000000000000000000000000000000000000000..73334561e91d34ff577ab26ad5427951
 +
 +	c1, c2 := net.Pipe()
 +	defer c2.Close()
-+	// Start with writer == nil (simulating early wrapper before handshake write)
++
 +	vmessRaw := &fakeVMessStreamConn{
 +		Conn:   c1,
 +		writer: nil,
@@ -6464,25 +5145,25 @@ index 0000000000000000000000000000000000000000..73334561e91d34ff577ab26ad5427951
 +		}
 +	}()
 +
-+	// 1. Empty write & pre-handshake write while writer is still nil must NOT permanently latch txChecked
-+	if _, err := wrapped.Write(nil); err != nil {
-+		t.Fatalf("empty write: %v", err)
++	for range 8 {
++		if n, err := wrapped.Write(nil); err != nil || n != 0 {
++			t.Fatalf("empty write: %d, %v", n, err)
++		}
 +	}
 +	if _, err := wrapped.Write([]byte("pre")); err != nil {
 +		t.Fatalf("pre write: %v", err)
 +	}
 +
-+	// 2. Now sing-vmess initializes writer AEAD on real payload
++	if be.active.Load() != 0 {
++		t.Fatal("hardware allocated before writer became available")
++	}
 +	txHolder := &fakeVMessCipherHolder{cipher: txGCM}
 +	vmessRaw.writer = txHolder
 +	if _, err := wrapped.Write([]byte("post-handshake-payload")); err != nil {
 +		t.Fatalf("post write: %v", err)
 +	}
 +
-+	if _, ok := txHolder.cipher.(*trackedZXSecAEAD); !ok {
-+		t.Fatalf("BUG-R1-03 regression: delayed VMess writer failed to upgrade, got %T", txHolder.cipher)
-+	}
-+	if currentZXSecStats().ActiveSessions != 1 {
++	if txHolder.cipher == txGCM || be.active.Load() != 1 || currentZXSecStats().ActiveSessions != 1 {
 +		t.Fatalf("expected 1 active session, got %d", currentZXSecStats().ActiveSessions)
 +	}
 +	_ = wrapped.Close()
@@ -6681,10 +5362,10 @@ index 0000000000000000000000000000000000000000..ee59b968ead48a52ea4244b2d5596c59
 +}
 diff --git a/common/zxsec/zxsec_method_test.go b/common/zxsec/zxsec_method_test.go
 new file mode 100644
-index 0000000000000000000000000000000000000000..bd84f96ed171c7c78e2d000ab8287d644223e4f3
+index 0000000000000000000000000000000000000000..b5c376cdd5a4aa6cead2f01010c924a2865a2c1b
 --- /dev/null
 +++ b/common/zxsec/zxsec_method_test.go
-@@ -0,0 +1,89 @@
+@@ -0,0 +1,62 @@
 +// SPDX-License-Identifier: MIT
 +package zxsec
 +
@@ -6710,68 +5391,41 @@ index 0000000000000000000000000000000000000000..bd84f96ed171c7c78e2d000ab8287d64
 +	dest := M.SocksaddrFrom(netip.MustParseAddr("127.0.0.1"), 8443)
 +	payload := []byte("zxsec-aead-stream-verify")
 +
-+	// 1. Classic AEAD: aes-128-gcm
-+	k1 := "zxsec-unit-secret"
-+	raw1, err := ss.CreateMethod(t.Context(), "aes-128-gcm", ss.MethodOptions{
-+		Password: k1,
-+	})
-+	if err != nil {
-+		t.Fatalf("CreateMethod aes-128-gcm: %v", err)
-+	}
-+	wrapped1 := zx279133sec.WrapSSMethod("aes-128-gcm", k1, time.Now, raw1)
-+	if _, ok := wrapped1.(*zxsecSSMethod); !ok {
-+		t.Fatalf("expected *zxsecSSMethod, got %T", wrapped1)
-+	}
-+	c1, s1 := net.Pipe()
-+	conn1 := wrapped1.DialEarlyConn(c1, dest)
-+	done1 := make(chan struct{})
-+	go func() {
-+		defer close(done1)
-+		_, _ = io.Copy(io.Discard, s1)
-+	}()
-+	if _, err := conn1.Write(payload); err != nil {
-+		t.Fatalf("conn1 write: %v", err)
-+	}
-+	if currentZXSecStats().ActiveSessions == 0 || currentZXSecStats().AllocAESGCM == 0 {
-+		t.Fatalf("expected hardware AEAD allocation for aes-128-gcm, got %+v", currentZXSecStats())
-+	}
-+	_ = conn1.Close()
-+	_ = s1.Close()
-+	<-done1
-+	if currentZXSecStats().ActiveSessions != 0 || be.active.Load() != 0 {
-+		t.Fatalf("aes-128-gcm session leak: active=%d backend=%d", currentZXSecStats().ActiveSessions, be.active.Load())
-+	}
-+
-+	// 2. 2022-blake3-aes-128-gcm
-+	k2 := base64.StdEncoding.EncodeToString(bytes.Repeat([]byte{0x33}, 16))
-+	raw2, err := ss.CreateMethod(t.Context(), "2022-blake3-aes-128-gcm", ss.MethodOptions{
-+		Password: k2,
-+	})
-+	if err != nil {
-+		t.Fatalf("CreateMethod 2022-blake3-aes-128-gcm: %v", err)
-+	}
-+	wrapped2 := zx279133sec.WrapSSMethod("2022-blake3-aes-128-gcm", k2, time.Now, raw2)
-+	if _, ok := wrapped2.(*zxsecSSMethod); !ok {
-+		t.Fatalf("expected *zxsecSSMethod for 2022, got %T", wrapped2)
-+	}
-+	c2, s2 := net.Pipe()
-+	conn2 := wrapped2.DialEarlyConn(c2, dest)
-+	done2 := make(chan struct{})
-+	go func() {
-+		defer close(done2)
-+		_, _ = io.Copy(io.Discard, s2)
-+	}()
-+	if _, err := conn2.Write(payload); err != nil {
-+		t.Fatalf("conn2 write: %v", err)
-+	}
-+	if currentZXSecStats().ActiveSessions == 0 {
-+		t.Fatalf("expected hardware AEAD allocation for 2022-blake3-aes-128-gcm")
-+	}
-+	_ = conn2.Close()
-+	_ = s2.Close()
-+	<-done2
-+	if currentZXSecStats().ActiveSessions != 0 || be.active.Load() != 0 {
-+		t.Fatalf("2022-blake3-aes-128-gcm session leak: active=%d backend=%d", currentZXSecStats().ActiveSessions, be.active.Load())
++	for _, tc := range []struct{ name, key string }{
++		{"aes-128-gcm", "zxsec-unit-secret"},
++		{"2022-blake3-aes-128-gcm", base64.StdEncoding.EncodeToString(bytes.Repeat([]byte{0x33}, 16))},
++	} {
++		t.Run(tc.name, func(t *testing.T) {
++			raw, err := ss.CreateMethod(t.Context(), tc.name, ss.MethodOptions{Password: tc.key})
++			if err != nil {
++				t.Fatal(err)
++			}
++			wrapped := zx279133sec.WrapSSMethod(tc.name, tc.key, time.Now, raw)
++			before := currentZXSecStats().AllocAESGCM
++			c, s := net.Pipe()
++			defer s.Close()
++			conn := wrapped.DialEarlyConn(c, dest)
++			done := make(chan int64, 1)
++			go func() {
++				n, _ := io.Copy(io.Discard, s)
++				done <- n
++			}()
++			if n, err := conn.Write(payload); err != nil || n != len(payload) {
++				t.Fatalf("write = %d, %v", n, err)
++			}
++			if st := currentZXSecStats(); st.ActiveSessions == 0 || st.AllocAESGCM <= before || be.active.Load() == 0 {
++				t.Fatalf("missing hardware AEAD allocation: %+v", st)
++			}
++			if err := conn.Close(); err != nil {
++				t.Fatal(err)
++			}
++			if n := <-done; n <= int64(len(payload)) {
++				t.Fatalf("framed stream only contains %d bytes", n)
++			}
++			if currentZXSecStats().ActiveSessions != 0 || be.active.Load() != 0 {
++				t.Fatalf("session leak: active=%d backend=%d", currentZXSecStats().ActiveSessions, be.active.Load())
++			}
++		})
 +	}
 +}
 diff --git a/common/zxsec/zxsec_reflect_test.go b/common/zxsec/zxsec_reflect_test.go
@@ -6796,10 +5450,10 @@ index 0000000000000000000000000000000000000000..9bb0cd76d34028691e3797234a60b72a
 +}
 diff --git a/common/zxsec/zxsec_tls_test.go b/common/zxsec/zxsec_tls_test.go
 new file mode 100644
-index 0000000000000000000000000000000000000000..ecc14b2c4c6bd0e28c1552ddbf84a1b0b387d9d6
+index 0000000000000000000000000000000000000000..57d72c7f4c3eed6b2554acc6a1725e9205237ff1
 --- /dev/null
 +++ b/common/zxsec/zxsec_tls_test.go
-@@ -0,0 +1,322 @@
+@@ -0,0 +1,324 @@
 +// SPDX-License-Identifier: MIT
 +package zxsec
 +
@@ -6815,6 +5469,7 @@ index 0000000000000000000000000000000000000000..ecc14b2c4c6bd0e28c1552ddbf84a1b0
 +	"math/big"
 +	"net"
 +	"reflect"
++	"slices"
 +	"sync/atomic"
 +	"testing"
 +	"time"
@@ -6978,11 +5633,15 @@ index 0000000000000000000000000000000000000000..ecc14b2c4c6bd0e28c1552ddbf84a1b0
 +	roots := testCertPool(t, cert)
 +
 +	suites := PreferredTLS12CipherSuites()
-+	if len(suites) == 0 || suites[0] != gotls.TLS_ECDHE_ECDSA_WITH_AES_128_GCM_SHA256 {
-+		t.Fatalf("PreferredTLS12CipherSuites did not prioritize AES-128-GCM first")
++	for _, pair := range [][2]uint16{
++		{gotls.TLS_ECDHE_ECDSA_WITH_AES_128_GCM_SHA256, gotls.TLS_ECDHE_ECDSA_WITH_CHACHA20_POLY1305_SHA256},
++		{gotls.TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256, gotls.TLS_ECDHE_RSA_WITH_CHACHA20_POLY1305_SHA256},
++	} {
++		if i := slices.Index(suites, pair[0]); i < 0 || i >= slices.Index(suites, pair[1]) {
++			t.Fatalf("expected AES-GCM before ChaCha20 for %x", pair)
++		}
 +	}
 +
-+	// httptest.NewTLSServer generates an RSA certificate, so test RSA GCM & RSA CBC suites
 +	runTLS12Case := func(suite uint16, expectCBC bool) {
 +		cRaw, sRaw := net.Pipe()
 +		sTLS := gotls.Server(sRaw, &gotls.Config{
@@ -7102,9 +5761,6 @@ index 0000000000000000000000000000000000000000..ecc14b2c4c6bd0e28c1552ddbf84a1b0
 +	*(*bool)(unsafe.Add(unsafe.Pointer(vc), visionDirectRdOff)) = true
 +
 +	wrapped := WrapVisionConn(vc, cTLS)
-+	if _, ok := wrapped.(*zxsecVisionConn); !ok {
-+		t.Fatalf("WrapVisionConn did not wrap *vless.VisionConn")
-+	}
 +
 +	if _, err := wrapped.Write([]byte("raw-splice")); err != nil {
 +		t.Fatalf("wrapped VisionConn Write: %v", err)
@@ -7113,9 +5769,9 @@ index 0000000000000000000000000000000000000000..ecc14b2c4c6bd0e28c1552ddbf84a1b0
 +		t.Fatalf("unexpected state after Vision Write TX release: sessions=%d tls=%+v", currentZXSecStats().ActiveSessions, currentZXSecTLSStats())
 +	}
 +
-+	rbuf := make([]byte, 16)
-+	if _, err := wrapped.Read(rbuf); err != nil {
-+		t.Fatalf("wrapped VisionConn Read: %v", err)
++	rbuf := make([]byte, len("raw-splice"))
++	if _, err := io.ReadFull(wrapped, rbuf); err != nil || string(rbuf) != "raw-splice" {
++		t.Fatalf("wrapped VisionConn Read: %q, %v", rbuf, err)
 +	}
 +	_ = d1.Close()
 +	if currentZXSecStats().ActiveSessions != 0 || be.active.Load() != 0 || currentZXSecTLSStats().VisionDirectRXReleases != 1 {
@@ -7255,10 +5911,10 @@ index c12c6c53d884944a494a19dc420918e328903be1..90a4aef56a79bbdef47fc50b429a12ae
 +}
 diff --git a/experimental/clashapi/zxsec_test.go b/experimental/clashapi/zxsec_test.go
 new file mode 100644
-index 0000000000000000000000000000000000000000..e54733574859dc61c97c0e485b86606690b090e4
+index 0000000000000000000000000000000000000000..d82494ae2511a2fe289aeae96454a042e29e2783
 --- /dev/null
 +++ b/experimental/clashapi/zxsec_test.go
-@@ -0,0 +1,131 @@
+@@ -0,0 +1,125 @@
 +// SPDX-License-Identifier: MIT
 +package clashapi
 +
@@ -7267,34 +5923,38 @@ index 0000000000000000000000000000000000000000..e54733574859dc61c97c0e485b866066
 +	"net"
 +	"net/http"
 +	"net/http/httptest"
-+	"sync/atomic"
 +	"testing"
 +
-+	_ "github.com/sagernet/sing-box/common/zxsec"
-+
-+	"github.com/go-chi/chi/v5"
++	"github.com/sagernet/sing-box/common/trafficcontrol"
++	"github.com/sagernet/sing-box/common/urltest"
++	"github.com/sagernet/sing-box/common/zxsec"
++	"github.com/sagernet/sing-box/experimental/clashmode"
++	"github.com/sagernet/sing-box/log"
++	"github.com/sagernet/sing-box/option"
++	"github.com/sagernet/sing/service"
 +
 +	"zte/zx279133sec"
 +)
 +
 +func TestClashAPIZXSecEndpoints(t *testing.T) {
-+	r := chi.NewRouter()
-+	r.Group(func(ar chi.Router) {
-+		ar.Use(authentication("prism-zxsec-token"))
-+		ar.Get("/zxsec", getZXSecTelemetry)
-+		ar.Post("/zxsec/reset", resetZXSecTelemetry)
-+	})
-+
-+	// 1. Unauthorized without Bearer token
-+	reqUnauth := httptest.NewRequest(http.MethodGet, "/zxsec", nil)
-+	recUnauth := httptest.NewRecorder()
-+	r.ServeHTTP(recUnauth, reqUnauth)
-+	if recUnauth.Code != http.StatusUnauthorized {
-+		t.Fatalf("expected 401 without token, got %d", recUnauth.Code)
++	ctx := service.ContextWithPtr(t.Context(), new(trafficcontrol.Manager))
++	ctx = service.ContextWithPtr(ctx, new(urltest.HistoryStorage))
++	ctx = service.ContextWithPtr(ctx, new(clashmode.Manager))
++	srv, err := NewServer(ctx, log.NewNOPFactory(), option.ClashAPIOptions{Secret: "test-zxsec-token"})
++	if err != nil {
++		t.Fatal(err)
 +	}
-+
-+	// 2. Authenticated GET /zxsec matches Mihomo schema + memory section
++	r := srv.(*Server).httpServer.Handler
 +	zx279133sec.ResetAllTelemetry()
++	t.Cleanup(zx279133sec.ResetAllTelemetry)
++	zxsec.RecordKTLSFallback()
++	for _, tc := range []struct{ method, path string }{{"GET", "/zxsec"}, {"POST", "/zxsec/reset"}} {
++		rec := httptest.NewRecorder()
++		r.ServeHTTP(rec, httptest.NewRequest(tc.method, tc.path, nil))
++		if rec.Code != http.StatusUnauthorized {
++			t.Fatalf("unauthorized %s %s: got %d", tc.method, tc.path, rec.Code)
++		}
++	}
 +	t.Setenv(zx279133sec.EnvPrismSQMTunnelQoS, "1")
 +	sock, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
 +	if err != nil {
@@ -7306,7 +5966,7 @@ index 0000000000000000000000000000000000000000..e54733574859dc61c97c0e485b866066
 +	}
 +
 +	reqGet := httptest.NewRequest(http.MethodGet, "/zxsec", nil)
-+	reqGet.Header.Set("Authorization", "Bearer prism-zxsec-token")
++	reqGet.Header.Set("Authorization", "Bearer test-zxsec-token")
 +	recGet := httptest.NewRecorder()
 +	r.ServeHTTP(recGet, reqGet)
 +	if recGet.Code != http.StatusOK {
@@ -7324,7 +5984,6 @@ index 0000000000000000000000000000000000000000..e54733574859dc61c97c0e485b866066
 +		"ktls_available",
 +		"sessions",
 +		"tls",
-+		"direct_offload",
 +		"dataplane",
 +		"memory",
 +	} {
@@ -7332,16 +5991,7 @@ index 0000000000000000000000000000000000000000..e54733574859dc61c97c0e485b866066
 +			t.Fatalf("missing top-level key %q in /zxsec response: %v", requiredKey, payload)
 +		}
 +	}
-+	directSection, ok := payload["direct_offload"].(map[string]any)
-+	if !ok {
-+		t.Fatalf("expected /zxsec direct_offload section to be an object, got %T", payload["direct_offload"])
-+	}
-+	for _, dKey := range []string{"supported", "active_lru_entries", "elements_synced"} {
-+		if _, ok := directSection[dKey]; !ok {
-+			t.Fatalf("missing direct_offload.%s in /zxsec response: %v", dKey, directSection)
-+		}
-+	}
-+	if got := directSection["sqm_tunnel_qos_stamped"]; got != float64(1) {
++	if got := payload["sqm_tunnel_qos_stamped"]; got != float64(1) {
 +		t.Fatalf("GET /zxsec: expected sqm_tunnel_qos_stamped = 1, got %v", got)
 +	}
 +	tlsSection, ok := payload["tls"].(map[string]any)
@@ -7358,36 +6008,36 @@ index 0000000000000000000000000000000000000000..e54733574859dc61c97c0e485b866066
 +		}
 +	}
 +
-+	// 3. Authenticated POST /zxsec/reset triggers ResetTelemetryHook
-+	var resetCalls atomic.Int32
-+	origReset := zx279133sec.ResetTelemetryHook
-+	zx279133sec.ResetTelemetryHook = func() {
-+		resetCalls.Add(1)
-+		if origReset != nil {
-+			origReset()
-+		}
++	if got := tlsSection["ktls_fallback_pd1"]; got != float64(1) {
++		t.Fatalf("fallback count after unauthorized reset = %v", got)
 +	}
-+	t.Cleanup(func() {
-+		zx279133sec.ResetTelemetryHook = origReset
-+	})
 +
 +	reqReset := httptest.NewRequest(http.MethodPost, "/zxsec/reset", nil)
-+	reqReset.Header.Set("Authorization", "Bearer prism-zxsec-token")
++	reqReset.Header.Set("Authorization", "Bearer test-zxsec-token")
 +	recReset := httptest.NewRecorder()
 +	r.ServeHTTP(recReset, reqReset)
 +	if recReset.Code != http.StatusOK {
 +		t.Fatalf("expected 200 on POST /zxsec/reset, got %d", recReset.Code)
 +	}
-+	if resetCalls.Load() != 1 {
-+		t.Fatalf("expected ResetTelemetryHook called once, got %d", resetCalls.Load())
-+	}
 +	var resetPayload map[string]any
 +	if err := json.Unmarshal(recReset.Body.Bytes(), &resetPayload); err != nil {
 +		t.Fatalf("unmarshal /zxsec/reset JSON: %v", err)
 +	}
-+	resetDirect, _ := resetPayload["direct_offload"].(map[string]any)
-+	if got := resetDirect["sqm_tunnel_qos_stamped"]; got != float64(0) {
++	if got := resetPayload["sqm_tunnel_qos_stamped"]; got != float64(0) {
 +		t.Fatalf("POST /zxsec/reset: expected sqm_tunnel_qos_stamped = 0, got %v", got)
++	}
++	recGet = httptest.NewRecorder()
++	r.ServeHTTP(recGet, reqGet)
++	if recGet.Code != http.StatusOK {
++		t.Fatalf("GET after reset: %d", recGet.Code)
++	}
++	var after map[string]any
++	if err := json.Unmarshal(recGet.Body.Bytes(), &after); err != nil {
++		t.Fatal(err)
++	}
++	tlsAfter, ok := after["tls"].(map[string]any)
++	if !ok || tlsAfter["ktls_fallback_pd1"] != float64(0) || after["sqm_tunnel_qos_stamped"] != float64(0) {
++		t.Fatalf("GET after reset: %v", after)
 +	}
 +}
 diff --git a/go.mod b/go.mod
@@ -7478,19 +6128,10 @@ index 08f16c18474f107fe1533da89645bd8f49287af4..a0b5f350d210aedeea0fc249a768ac46
  	if err != nil {
  		return nil, err
 diff --git a/protocol/tun/inbound.go b/protocol/tun/inbound.go
-index 86d56d8ad18132e30ff84066abe8bf558eb09ffd..91587306561627f5664c6081521217f240076f32 100644
+index 86d56d8ad18132e30ff84066abe8bf558eb09ffd..79c1339ab5a115e0c866179b19f60f8da704df39 100644
 --- a/protocol/tun/inbound.go
 +++ b/protocol/tun/inbound.go
-@@ -27,6 +27,8 @@ import (
- 	"github.com/sagernet/sing/service"
- 
- 	"go4.org/netipx"
-+
-+	"zte/zx279133sec"
- )
- 
- func RegisterInbound(registry *inbound.Registry) {
-@@ -122,7 +124,7 @@ func NewInbound(ctx context.Context, router adapter.Router, logger log.ContextLo
+@@ -122,7 +122,7 @@ func NewInbound(ctx context.Context, router adapter.Router, logger log.ContextLo
  	}
  	var enableGSO bool
  	if C.IsLinux && !usePlatformInterface {
@@ -7499,7 +6140,7 @@ index 86d56d8ad18132e30ff84066abe8bf558eb09ffd..91587306561627f5664c6081521217f2
  	}
  	var udpTimeout time.Duration
  	if options.UDPTimeout != 0 {
-@@ -282,6 +284,17 @@ func NewInbound(ctx context.Context, router adapter.Router, logger log.ContextLo
+@@ -282,6 +282,17 @@ func NewInbound(ctx context.Context, router adapter.Router, logger log.ContextLo
  	return inbound, nil
  }
  
@@ -7517,7 +6158,7 @@ index 86d56d8ad18132e30ff84066abe8bf558eb09ffd..91587306561627f5664c6081521217f2
  func uidToRange(uidList badoption.Listable[uint32]) []ranges.Range[uint32] {
  	return common.Map(uidList, func(uid uint32) ranges.Range[uint32] {
  		return ranges.NewSingle(uid)
-@@ -337,7 +350,7 @@ func (t *Inbound) Start(stage adapter.StartStage, scope *adapter.Scope) error {
+@@ -337,7 +348,7 @@ func (t *Inbound) Start(stage adapter.StartStage, scope *adapter.Scope) error {
  			for _, outbound := range outboundManager.Outbounds() {
  				if flowOutbound, isFlowOutbound := outbound.(adapter.FlowOutbound); isFlowOutbound && flowOutbound.PreMatchFlow(N.NetworkTCP, netip.Addr{}) == adapter.PreMatchFlow {
  					if C.IsLinux {
@@ -7526,14 +6167,6 @@ index 86d56d8ad18132e30ff84066abe8bf558eb09ffd..91587306561627f5664c6081521217f2
  					} else {
  						t.tunOptions.EXP_MultiPendingPackets = true
  					}
-@@ -489,6 +502,7 @@ func (t *Inbound) Start(stage adapter.StartStage, scope *adapter.Scope) error {
- 		if err != nil {
- 			return E.Cause(err, "starting TUN interface")
- 		}
-+		zx279133sec.NotifyApplyConfig(true, t.tunOptions.Name)
- 		if t.autoRedirect != nil {
- 			scope.Add(t.autoRedirect.Close)
- 			monitor.Start("initialize auto-redirect")
 diff --git a/protocol/tun/inbound_gso_test.go b/protocol/tun/inbound_gso_test.go
 new file mode 100644
 index 0000000000000000000000000000000000000000..6cd2932bf5d528424a53206f8d990072202b0d7a
@@ -7817,10 +6450,10 @@ index f1048676b7393fc00eb87a8bcc903367828e9e54..b6b771063f51f980d3882f5d161bd8c3
  		return packetaddr.NewConn(h.client.DialEarlyPacketConn(conn, M.Socksaddr{Fqdn: packetaddr.SeqPacketMagicAddress}), destination), nil
 diff --git a/protocol/vmess/outbound_splice_test.go b/protocol/vmess/outbound_splice_test.go
 new file mode 100644
-index 0000000000000000000000000000000000000000..4f5c6aedb7283bf7e655d729cb2656c4e626538c
+index 0000000000000000000000000000000000000000..d8f95b3b840e0d1c4fed4055f2736c4b9f787e80
 --- /dev/null
 +++ b/protocol/vmess/outbound_splice_test.go
-@@ -0,0 +1,81 @@
+@@ -0,0 +1,82 @@
 +// SPDX-License-Identifier: MIT
 +package vmess
 +
@@ -7861,9 +6494,9 @@ index 0000000000000000000000000000000000000000..4f5c6aedb7283bf7e655d729cb2656c4
 +
 +type dummyRawConn struct{}
 +
-+func (dummyRawConn) Control(func(fd uintptr)) error      { return nil }
-+func (dummyRawConn) Read(func(fd uintptr) bool) error    { return nil }
-+func (dummyRawConn) Write(func(fd uintptr) bool) error   { return nil }
++func (dummyRawConn) Control(func(fd uintptr)) error    { return nil }
++func (dummyRawConn) Read(func(fd uintptr) bool) error  { return nil }
++func (dummyRawConn) Write(func(fd uintptr) bool) error { return nil }
 +
 +func TestVMessZeroSpliceConnHandshakeTransition(t *testing.T) {
 +	p1, p2 := net.Pipe()
@@ -7881,150 +6514,28 @@ index 0000000000000000000000000000000000000000..4f5c6aedb7283bf7e655d729cb2656c4
 +		rawConn:      rawKTLS,
 +	}
 +
-+	// Before VMess AEAD request/response header exchange completes, splice MUST be blocked.
 +	if N.SyscallAvailableForWrite(wrapped) || N.SyscallAvailableForRead(wrapped) {
 +		t.Fatalf("expected splice disabled while VMess handshake is pending")
 +	}
 +
-+	// Once VMess header write completes, TX splice into underlying kTLS conn becomes available.
 +	early.needWrite = false
 +	if !N.SyscallAvailableForWrite(wrapped) {
 +		t.Fatalf("expected TX splice enabled after VMess request header sent")
 +	}
 +	_, txRaw := N.SyscallConnForWrite(wrapped)
-+	if txRaw == nil {
-+		t.Fatalf("expected non-nil SyscallConnForWrite after VMess handshake")
++	if txRaw != rawKTLS.raw || N.SyscallAvailableForRead(wrapped) {
++		t.Fatalf("TX alone must expose the underlying socket after the request header")
 +	}
 +
-+	// Once VMess response header is read, RX splice becomes available.
 +	early.needRead = false
 +	if !N.SyscallAvailableForRead(wrapped) {
 +		t.Fatalf("expected RX splice enabled after VMess response header read")
 +	}
-+}
-diff --git a/route/rule/destination_scope.go b/route/rule/destination_scope.go
-new file mode 100644
-index 0000000000000000000000000000000000000000..8951a2b62679a6b630e1078463f35f32f98b6b01
---- /dev/null
-+++ b/route/rule/destination_scope.go
-@@ -0,0 +1,48 @@
-+// SPDX-License-Identifier: GPL-3.0-or-later
-+package rule
-+
-+import (
-+	"github.com/sagernet/sing-box/adapter"
-+	"github.com/sagernet/sing/common"
-+)
-+
-+// Even a miss can select another outbound for the same IP on a different flow.
-+// Keep this flag across ResetRuleCache, including inside logical rules.
-+func (r *DefaultRule) Match(metadata *adapter.InboundContext) bool {
-+	if len(r.allItems) > 0 && !r.destinationIPOnly() {
-+		metadata.NonDestinationIPCondition = true
-+	}
-+	return r.abstractDefaultRule.Match(metadata)
-+}
-+
-+// IsDestinationScoped requires the entire route decision to depend only on the
-+// destination IP. Rule sets record the scope of the snapshot used during Match.
-+func IsDestinationScoped(metadata *adapter.InboundContext, matched adapter.Rule) bool {
-+	return !metadata.NonDestinationIPCondition && destinationIPOnly(matched)
-+}
-+
-+func destinationIPOnly(raw adapter.HeadlessRule) bool {
-+	switch r := raw.(type) {
-+	case *DefaultRule:
-+		return r.destinationIPOnly()
-+	case *LogicalRule:
-+		return !r.invert && len(r.rules) > 0 && common.All(r.rules, destinationIPOnly)
-+	case *DefaultHeadlessRule:
-+		return r.destinationIPOnly()
-+	case *LogicalHeadlessRule:
-+		return !r.invert && len(r.rules) > 0 && common.All(r.rules, destinationIPOnly)
-+	default:
-+		return false
++	_, rxRaw := N.SyscallConnForRead(wrapped)
++	if rxRaw != rawKTLS.raw || !N.SyscallAvailableForWrite(wrapped) {
++		t.Fatal("both directions must expose the socket after handshake")
 +	}
 +}
-+
-+func (r *abstractDefaultRule) destinationIPOnly() bool {
-+	n := len(r.destinationIPCIDRItems)
-+	if set := r.ruleSetItem; set != nil {
-+		if set.ipCidrMatchSource || len(set.setList) == 0 {
-+			return false
-+		}
-+		n++
-+	}
-+	return !r.invert && n > 0 && n == len(r.allItems)
-+}
-diff --git a/route/rule/rule_item_rule_set.go b/route/rule/rule_item_rule_set.go
-index 7b6198b1577100eb226b1d202fe1b3ff0d8bd8c3..70d80820722c6730a7751bb19f936dab4671e880 100644
---- a/route/rule/rule_item_rule_set.go
-+++ b/route/rule/rule_item_rule_set.go
-@@ -83,6 +83,9 @@ func (r *RuleSetItem) matchWithOuterGroups(metadata *adapter.InboundContext, out
- 		var rule adapter.HeadlessRule = ruleSet
- 		if provider, isProvider := ruleSet.(ruleSetContentProvider); isProvider {
- 			content := provider.loadContent()
-+			if r.ipCidrMatchSource || !content.destinationIPOnly {
-+				metadata.NonDestinationIPCondition = true
-+			}
- 			branch := content.mergeableRule()
- 			if branch != nil {
- 				branchGroups, branchMatched := branch.evaluateForMerge(metadata)
-@@ -102,6 +105,8 @@ func (r *RuleSetItem) matchWithOuterGroups(metadata *adapter.InboundContext, out
- 				continue
- 			}
- 			rule = content
-+		} else {
-+			metadata.NonDestinationIPCondition = true
- 		}
- 		if outerDone && rule.Match(metadata) {
- 			if metadata.DeferredIPCIDRMatchGroups == 0 {
-@@ -130,8 +135,17 @@ type ruleSetContentProvider interface {
- }
- 
- type ruleSetContent struct {
--	rules    []adapter.HeadlessRule
--	metadata adapter.RuleSetMetadata
-+	rules             []adapter.HeadlessRule
-+	metadata          adapter.RuleSetMetadata
-+	destinationIPOnly bool
-+}
-+
-+func newRuleSetContent(rules []adapter.HeadlessRule, metadata adapter.RuleSetMetadata) *ruleSetContent {
-+	return &ruleSetContent{
-+		rules:             rules,
-+		metadata:          metadata,
-+		destinationIPOnly: len(rules) > 0 && common.All(rules, destinationIPOnly),
-+	}
- }
- 
- func (c *ruleSetContent) mergeableRule() *DefaultHeadlessRule {
-diff --git a/route/rule/rule_set_local.go b/route/rule/rule_set_local.go
-index f0aeadbcc0892685aa50bff74e6991c48df7b22b..84a4d7f0674fac31efde29bbc4b6e568387ddfd9 100644
---- a/route/rule/rule_set_local.go
-+++ b/route/rule/rule_set_local.go
-@@ -130,7 +130,7 @@ func (s *LocalRuleSet) reloadRules(headlessRules []option.HeadlessRule) error {
- 	if err != nil {
- 		return err
- 	}
--	s.content.Store(&ruleSetContent{rules: rules, metadata: metadata})
-+	s.content.Store(newRuleSetContent(rules, metadata))
- 	s.access.Lock()
- 	callbacks := s.callbacks.Array()
- 	s.access.Unlock()
-diff --git a/route/rule/rule_set_remote.go b/route/rule/rule_set_remote.go
-index a3d8bca967adbf3bad0c4f0fc0902b094a64e3b9..b15b9bbd6b2ead481c1a806cbc9de3dd95563327 100644
---- a/route/rule/rule_set_remote.go
-+++ b/route/rule/rule_set_remote.go
-@@ -209,7 +209,7 @@ func (s *RemoteRuleSet) loadBytes(content []byte) error {
- 	if err != nil {
- 		return err
- 	}
--	s.content.Store(&ruleSetContent{rules: rules, metadata: metadata})
-+	s.content.Store(newRuleSetContent(rules, metadata))
- 	s.access.Lock()
- 	callbacks := s.callbacks.Array()
- 	s.access.Unlock()
 diff --git a/third_party/go-zx279133-sec/README.md b/third_party/go-zx279133-sec/README.md
 new file mode 100644
 index 0000000000000000000000000000000000000000..d355303031ba314f61ace6d8ca4da318a97ae31e
@@ -8517,10 +7028,10 @@ index 0000000000000000000000000000000000000000..53fc4fc7dcfec4fd9d17fdc076c36ccb
 +}
 diff --git a/third_party/go-zx279133-sec/arena_batch_test.go b/third_party/go-zx279133-sec/arena_batch_test.go
 new file mode 100644
-index 0000000000000000000000000000000000000000..2ef0e044bb0e825d84ed8bbaef89e999d4ad7e0d
+index 0000000000000000000000000000000000000000..df372d0281f53f83a46f84b9b380c97ef24cd40b
 --- /dev/null
 +++ b/third_party/go-zx279133-sec/arena_batch_test.go
-@@ -0,0 +1,241 @@
+@@ -0,0 +1,244 @@
 +// SPDX-License-Identifier: MIT
 +package zx279133sec
 +
@@ -8647,9 +7158,9 @@ index 0000000000000000000000000000000000000000..2ef0e044bb0e825d84ed8bbaef89e999
 +			for i := 0; i < nPkts; i++ {
 +				nonce := make([]byte, 12)
 +				_, _ = rng.Read(nonce)
-+				aadLen := rng.Intn(65) // 0..64 B QUIC header
++				aadLen := rng.Intn(maxInlineAAD + 1)
 +				if burst%50 == 0 && i == 0 {
-+					aadLen = 140 // exercise > maxInlineAAD software fallback interleaving
++					aadLen = maxInlineAAD + 1 // exercise > maxInlineAAD software fallback interleaving
 +				}
 +				aad := make([]byte, aadLen)
 +				_, _ = rng.Read(aad)
@@ -8720,7 +7231,7 @@ index 0000000000000000000000000000000000000000..2ef0e044bb0e825d84ed8bbaef89e999
 +	refGCM, _ := cipher.NewGCM(blk)
 +
 +	arena := make([]byte, DefaultSlotSize)
-+	submitFn, _, _ := simulateKernelArenaBatch(t, refGCM, arena, 7)
++	submitFn, _, submitted := simulateKernelArenaBatch(t, refGCM, arena, 7)
 +
 +	items := make([]AEADBatchItem, 8)
 +	for i := range items {
@@ -8739,6 +7250,9 @@ index 0000000000000000000000000000000000000000..2ef0e044bb0e825d84ed8bbaef89e999
 +	}
 +
 +	err := executePackedArenaBatch(7, true, refGCM, 0, arena, items, submitFn, false)
++	if *submitted != len(items) {
++		t.Fatalf("tampered batch submitted %d operations, want %d", *submitted, len(items))
++	}
 +	if !errors.Is(err, ErrAuthFailed) {
 +		t.Fatalf("expected ErrAuthFailed on tampered packet, got %v", err)
 +	}
@@ -8928,10 +7442,10 @@ index 0000000000000000000000000000000000000000..1707962973d645e8e7ce474ab8febf81
 +}
 diff --git a/third_party/go-zx279133-sec/batch_coalescer_test.go b/third_party/go-zx279133-sec/batch_coalescer_test.go
 new file mode 100644
-index 0000000000000000000000000000000000000000..22650117a2d4f53d50ce3e617873d27282561acd
+index 0000000000000000000000000000000000000000..fa5dc91d9e701090c196c2715915927d044970b3
 --- /dev/null
 +++ b/third_party/go-zx279133-sec/batch_coalescer_test.go
-@@ -0,0 +1,146 @@
+@@ -0,0 +1,148 @@
 +// SPDX-License-Identifier: MIT
 +package zx279133sec
 +
@@ -8973,6 +7487,7 @@ index 0000000000000000000000000000000000000000..22650117a2d4f53d50ce3e617873d272
 +}
 +
 +func TestBatchCoalescerConcurrentCoalescing(t *testing.T) {
++
 +	ResetTelemetry()
 +	gate := make(chan struct{})
 +	firstEntered := make(chan struct{})
@@ -8992,7 +7507,7 @@ index 0000000000000000000000000000000000000000..22650117a2d4f53d50ce3e617873d272
 +			<-gate
 +		}
 +		for i := range ops {
-+			// Echo SessID into Status to verify per-op result routing.
++
 +			ops[i].Status = int32(ops[i].SessID)
 +		}
 +		return true, nil
@@ -9002,7 +7517,6 @@ index 0000000000000000000000000000000000000000..22650117a2d4f53d50ce3e617873d272
 +	var wg sync.WaitGroup
 +	errs := make(chan error, workers)
 +
-+	// Start leader first so it blocks inside submitFn.
 +	wg.Add(1)
 +	go func() {
 +		defer wg.Done()
@@ -9017,7 +7531,6 @@ index 0000000000000000000000000000000000000000..22650117a2d4f53d50ce3e617873d272
 +	}()
 +	<-firstEntered
 +
-+	// Launch followers while leader is in flight; they must coalesce.
 +	for i := 1; i < workers; i++ {
 +		id := uint32(100 + i)
 +		wg.Add(1)
@@ -9034,13 +7547,16 @@ index 0000000000000000000000000000000000000000..22650117a2d4f53d50ce3e617873d272
 +		}(id)
 +	}
 +
-+	// Wait briefly until followers are queued in c.pending.
 +	deadline := time.Now().Add(2 * time.Second)
-+	for time.Now().Before(deadline) {
++	for {
 +		c.mu.Lock()
-+		q := len(c.pending)
++		queued := len(c.pending)
 +		c.mu.Unlock()
-+		if q == workers-1 {
++		if queued == workers-1 {
++			break
++		}
++		if time.Now().After(deadline) {
++			t.Errorf("only %d of %d followers queued", queued, workers-1)
 +			break
 +		}
 +		time.Sleep(time.Millisecond)
@@ -10127,10 +8643,10 @@ index 0000000000000000000000000000000000000000..e241b10b66464266f6d7789f49030006
 +go 1.21
 diff --git a/third_party/go-zx279133-sec/hooks.go b/third_party/go-zx279133-sec/hooks.go
 new file mode 100644
-index 0000000000000000000000000000000000000000..5835bc98a03f1002958031b971e07bfe740649ef
+index 0000000000000000000000000000000000000000..1652590e4ba61064a4fe177bfd004c41966a7eb6
 --- /dev/null
 +++ b/third_party/go-zx279133-sec/hooks.go
-@@ -0,0 +1,203 @@
+@@ -0,0 +1,185 @@
 +// SPDX-License-Identifier: MIT
 +package zx279133sec
 +
@@ -10139,13 +8655,11 @@ index 0000000000000000000000000000000000000000..5835bc98a03f1002958031b971e07bfe
 +	"hash"
 +	"io"
 +	"net"
-+	"net/netip"
 +	"time"
 +)
 +
 +// Registered optional protocol-layer accelerators (populated when hub ZXSEC is linked).
 +var (
-+	OnApplyConfigHook              func(tunEnabled bool, tunDevice string)
 +	UpgradeTLSConnHook             func(conn net.Conn) net.Conn
 +	UpgradeTLSConnKTLSHook         func(conn net.Conn, allowKTLSTX bool) net.Conn
 +	WrapVMessConnHook              func(conn net.Conn) net.Conn
@@ -10158,7 +8672,6 @@ index 0000000000000000000000000000000000000000..5835bc98a03f1002958031b971e07bfe
 +	NewHMACSHA256Hook              func(key []byte) (hash.Hash, error)
 +	HardwareAESPreferredHook       func() bool
 +	PreferredTLS12CipherSuitesHook func() []uint16
-+	RecordDirectFlowHook           func(inboundType string, isFakeIP bool, outboundChainLen int, isDestScoped bool, addrs ...netip.Addr)
 +	TelemetrySnapshotHook          func() any
 +	ResetTelemetryHook             func()
 +)
@@ -10244,13 +8757,6 @@ index 0000000000000000000000000000000000000000..5835bc98a03f1002958031b971e07bfe
 +	CloseCloser(m)
 +}
 +
-+// NotifyApplyConfig reports active TUN & SEC state when configuration is applied.
-+func NotifyApplyConfig(tunEnabled bool, tunDevice string) {
-+	if OnApplyConfigHook != nil {
-+		OnApplyConfigHook(tunEnabled, tunDevice)
-+	}
-+}
-+
 +// UpgradeTLSConn upgrades a handshaked TLS/uTLS connection to direct SEC offload if supported.
 +func UpgradeTLSConn(conn net.Conn) net.Conn {
 +	if conn != nil && UpgradeTLSConnHook != nil {
@@ -10298,14 +8804,6 @@ index 0000000000000000000000000000000000000000..5835bc98a03f1002958031b971e07bfe
 +		return PreferredTLS12CipherSuitesHook()
 +	}
 +	return nil
-+}
-+
-+// RecordDirectFlow notifies any registered dynamic DIRECT offload manager of a
-+// verified destination-scoped DIRECT Real-IP flow.
-+func RecordDirectFlow(inboundType string, isFakeIP bool, outboundChainLen int, isDestScoped bool, addrs ...netip.Addr) {
-+	if RecordDirectFlowHook != nil && len(addrs) > 0 {
-+		RecordDirectFlowHook(inboundType, isFakeIP, outboundChainLen, isDestScoped, addrs...)
-+	}
 +}
 +
 +// GetTelemetrySnapshot returns the combined hub + SDK telemetry snapshot when wired,
@@ -10946,150 +9444,33 @@ index 0000000000000000000000000000000000000000..7e4fb00e0c1218af46652dd15be57f50
 +func ProbeKTLSAvailable() bool {
 +	return false
 +}
-diff --git a/third_party/go-zx279133-sec/npu_tun_v2.go b/third_party/go-zx279133-sec/npu_tun_v2.go
+diff --git a/third_party/go-zx279133-sec/qos.go b/third_party/go-zx279133-sec/qos.go
 new file mode 100644
-index 0000000000000000000000000000000000000000..d1629126fa4afe3944cde735b5a9f312184e8140
+index 0000000000000000000000000000000000000000..d77966ad3303e3f0a67165bd3b90a3e1fcbdff30
 --- /dev/null
-+++ b/third_party/go-zx279133-sec/npu_tun_v2.go
-@@ -0,0 +1,250 @@
++++ b/third_party/go-zx279133-sec/qos.go
+@@ -0,0 +1,83 @@
 +// SPDX-License-Identifier: MIT
 +package zx279133sec
 +
 +import (
-+	"context"
 +	"net"
-+	"net/netip"
 +	"os"
 +	"strings"
 +	"sync/atomic"
 +	"syscall"
-+	"unsafe"
 +)
 +
-+// Exact binary UAPI 0x0e constants & structures mirroring include/uapi/linux/zte_npu_ctl.h.
 +const (
-+	NPUCtlDevPath = "/dev/zx279133-ctl"
-+	NPUCtlVersion = 2
-+	NPUCtlMagic   = uintptr('N') // 0x4e (FG-PRISM3-22 / FG-PRISM3-44)
-+
-+	NPUTunV2OpApplyFull   = 1
-+	NPUTunV2OpUpdatePorts = 2
-+	NPUTunV2OpDirectBatch = 3
-+	NPUTunV2OpDirectFlush = 4
-+	NPUTunV2OpGetStats    = 5
-+	NPUTunV2OpDisable     = 6
-+
-+	NPUTunV2DirectBatchMax = 256
-+
-+	linuxAFInet  = 2
-+	linuxAFInet6 = 10
-+
 +	EnvPrismSQMTunnelQoS = "PRISM_SQM_TUNNEL_QOS"
 +
 +	DSCPCS0 = 0
-+	DSCPCS1 = 8  // Bulk / BitTorrent -> SQM-NPU v6.1 Q6
-+	DSCPCS4 = 32 // DNS / SSH / Conferencing -> SQM-NPU v6.1 Q2
-+	DSCPCS5 = 40 // Low-latency Gaming UDP -> SQM-NPU v6.1 Q1
-+	DSCPEF  = 46 // Voice / Expedited Forwarding -> SQM-NPU v6.1 Q1
++	DSCPCS1 = 8
++	DSCPCS4 = 32
++	DSCPCS5 = 40
++	DSCPEF  = 46
 +)
 +
-+// NPUDirectIPItem mirrors struct zte_npu_direct_ip_item (20 bytes).
-+type NPUDirectIPItem struct {
-+	Family uint8    // AF_INET (2) or AF_INET6 (10)
-+	IsDel  uint8    // 0 = insert/refresh TTL, 1 = delete
-+	TTLSec uint16   // seconds (0 -> kernel default 600s)
-+	Addr   [16]byte // network-byte-order IPv4 in [0..3] or IPv6 in [0..15]
-+}
-+
-+// NPUTunV2Req mirrors struct zte_npu_tun_v2_req (216 bytes, zero implicit padding).
-+type NPUTunV2Req struct {
-+	Version      uint32
-+	Op           uint32
-+	Flags        uint32
-+	RouteFwmark  uint32
-+	TunName      [16]byte
-+	LanName      [16]byte
-+	FakeIP4Net   uint32
-+	FakeIP4Plen  uint8
-+	FakeIP6Plen  uint8
-+	LanMacCount  uint16
-+	FakeIP6Hi    uint64
-+	FakeIP6Lo    uint64
-+
-+	BypassV4Count    uint32
-+	BypassV6Count    uint32
-+	LanACLV4Count    uint32
-+	LanACLV6Count    uint32
-+	DirectBatchCount uint32
-+	PortBitmapBytes  uint32
-+
-+	BypassV4Ptr    uint64
-+	BypassV6Ptr    uint64
-+	LanACLV4Ptr    uint64
-+	LanACLV6Ptr    uint64
-+	LanMacsPtr     uint64
-+	PortBitmapPtr  uint64
-+	DirectBatchPtr uint64
-+
-+	StatusFlags      uint32
-+	DirectHTEntries  uint32
-+	RXFakeIPHits     uint64
-+	RXRouteHits      uint64
-+	RXDportBypasses  uint64
-+	RXCNACLBypasses  uint64
-+	RXDirectHTHits   uint64
-+	TXDLDirectPkts   uint64
-+	TXDLSQMPunts     uint64
-+}
-+
-+// Linux _IOWR('N', 0x0e, struct zte_npu_tun_v2_req [216B]) == 0xc0d84e0e.
-+const NPUCtlIocTunCfgV2 = ((iocRead | iocWrite) << 30) | (unsafe.Sizeof(NPUTunV2Req{}) << 16) | (NPUCtlMagic << 8) | 0x0e
-+
-+var (
-+	_ [20 - unsafe.Sizeof(NPUDirectIPItem{})]byte
-+	_ [unsafe.Sizeof(NPUDirectIPItem{}) - 20]byte
-+	_ [216 - unsafe.Sizeof(NPUTunV2Req{})]byte
-+	_ [unsafe.Sizeof(NPUTunV2Req{}) - 216]byte
-+	_ [0xc0d84e0e - NPUCtlIocTunCfgV2]byte
-+	_ [NPUCtlIocTunCfgV2 - 0xc0d84e0e]byte
-+)
-+
-+// EncodeNPUDirectIPItems converts netip.Addr slices into kernel zte_npu_direct_ip_item
-+// entries in network byte order.
-+func EncodeNPUDirectIPItems(addrs []netip.Addr, ttlSec uint16, isDel bool) []NPUDirectIPItem {
-+	if len(addrs) == 0 {
-+		return nil
-+	}
-+	var delVal uint8
-+	if isDel {
-+		delVal = 1
-+	}
-+	items := make([]NPUDirectIPItem, 0, len(addrs))
-+	for _, ip := range addrs {
-+		if !ip.IsValid() {
-+			continue
-+		}
-+		ip = ip.Unmap()
-+		var it NPUDirectIPItem
-+		it.IsDel = delVal
-+		it.TTLSec = ttlSec
-+		if ip.Is4() {
-+			it.Family = linuxAFInet
-+			a4 := ip.As4()
-+			copy(it.Addr[:4], a4[:])
-+		} else if ip.Is6() {
-+			it.Family = linuxAFInet6
-+			it.Addr = ip.As16()
-+		} else {
-+			continue
-+		}
-+		items = append(items, it)
-+	}
-+	return items
-+}
-+
-+// SQMTunnelQoSEnabled reports whether outer proxy tunnel sockets should inherit
-+// inner flow DSCP classifications for SQM-NPU v6.1 hardware Q0..Q7 scheduling.
 +func SQMTunnelQoSEnabled() bool {
 +	v := strings.TrimSpace(os.Getenv(EnvPrismSQMTunnelQoS))
 +	if v == "0" || strings.EqualFold(v, "false") || strings.EqualFold(v, "no") {
@@ -11098,9 +9479,6 @@ index 0000000000000000000000000000000000000000..d1629126fa4afe3944cde735b5a9f312
 +	return true
 +}
 +
-+// ClassifyInnerFlowDSCP derives the 6-bit DSCP value (0..63) for an inner proxied
-+// flow so SQM-NPU v6.1 hardware USCH/SSCH queues isolate interactive/gaming streams
-+// from bulk downloads sharing the same proxy node.
 +func ClassifyInnerFlowDSCP(innerDSCP uint8, isUDP bool, dstPort uint16, protocol string) uint8 {
 +	if innerDSCP != 0 {
 +		return innerDSCP & 0x3f
@@ -11123,13 +9501,10 @@ index 0000000000000000000000000000000000000000..d1629126fa4afe3944cde735b5a9f312
 +
 +var sqmTunnelQoSStamped atomic.Uint64
 +
-+// SQMTunnelQoSStampedCount returns the number of outer proxy sockets stamped with non-zero DSCP.
 +func SQMTunnelQoSStampedCount() uint64 {
 +	return sqmTunnelQoSStamped.Load()
 +}
 +
-+// StampOuterConnForFlow classifies an inner flow and stamps IP_TOS / IPV6_TCLASS
-+// (preserving the low 2 ECN bits = 0) onto an outer proxy net.Conn.
 +func StampOuterConnForFlow(conn net.Conn, isIPv6 bool, innerDSCP uint8, network string, dstPort uint16, protocol string) bool {
 +	if conn == nil || !SQMTunnelQoSEnabled() {
 +		return false
@@ -11158,128 +9533,19 @@ index 0000000000000000000000000000000000000000..d1629126fa4afe3944cde735b5a9f312
 +	}
 +	return false
 +}
-+
-+type flowQoSCtxKey struct{}
-+
-+type flowQoSMeta struct {
-+	innerDSCP uint8
-+	isUDP     bool
-+	dstPort   uint16
-+	isDirect  bool
-+}
-+
-+// WithFlowQoSContext attaches inner flow QoS metadata to a dial context so
-+// outer proxy dialers can stamp IP_TOS / IPV6_TCLASS without altering ProxyAdapter APIs.
-+func WithFlowQoSContext(ctx context.Context, innerDSCP uint8, isUDP bool, dstPort uint16, isDirect bool) context.Context {
-+	if ctx == nil {
-+		return nil
-+	}
-+	return context.WithValue(ctx, flowQoSCtxKey{}, flowQoSMeta{
-+		innerDSCP: innerDSCP,
-+		isUDP:     isUDP,
-+		dstPort:   dstPort,
-+		isDirect:  isDirect,
-+	})
-+}
-+
-+// StampOuterConnFromContext stamps IP_TOS / IPV6_TCLASS on an outer socket if ctx
-+// carries flow QoS metadata. For DIRECT connections, only explicit non-zero innerDSCP
-+// is propagated so unmarked direct traffic keeps system defaults.
-+func StampOuterConnFromContext(ctx context.Context, conn net.Conn, isIPv6 bool) bool {
-+	if ctx == nil || conn == nil {
-+		return false
-+	}
-+	meta, ok := ctx.Value(flowQoSCtxKey{}).(flowQoSMeta)
-+	if !ok {
-+		return false
-+	}
-+	if meta.isDirect && meta.innerDSCP == 0 {
-+		return false
-+	}
-+	netName := "tcp"
-+	if meta.isUDP {
-+		netName = "udp"
-+	}
-+	return StampOuterConnForFlow(conn, isIPv6, meta.innerDSCP, netName, meta.dstPort, "")
-+}
-diff --git a/third_party/go-zx279133-sec/npu_tun_v2_linux.go b/third_party/go-zx279133-sec/npu_tun_v2_linux.go
+diff --git a/third_party/go-zx279133-sec/qos_linux.go b/third_party/go-zx279133-sec/qos_linux.go
 new file mode 100644
-index 0000000000000000000000000000000000000000..e27e1ed45e77dbc450458ec9e4ab1916a11e4761
+index 0000000000000000000000000000000000000000..d4a0890c9a9afece80f10c7069a27849960a6e17
 --- /dev/null
-+++ b/third_party/go-zx279133-sec/npu_tun_v2_linux.go
-@@ -0,0 +1,93 @@
++++ b/third_party/go-zx279133-sec/qos_linux.go
+@@ -0,0 +1,28 @@
 +//go:build linux
 +
 +// SPDX-License-Identifier: MIT
 +package zx279133sec
 +
-+import (
-+	"net/netip"
-+	"runtime"
-+	"syscall"
-+	"unsafe"
-+)
++import "syscall"
 +
-+// NPUCtlDirectConn holds a reusable /dev/zx279133-ctl descriptor for zero-fork
-+// ZTE_NPU_TUN_V2_OP_DIRECT_BATCH ioctl submissions.
-+type NPUCtlDirectConn struct {
-+	fd int
-+}
-+
-+// OpenNPUCtlDirect opens /dev/zx279133-ctl for binary 0x0e DIRECT_BATCH operations.
-+func OpenNPUCtlDirect() (*NPUCtlDirectConn, error) {
-+	fd, err := syscall.Open(NPUCtlDevPath, syscall.O_RDWR|syscall.O_CLOEXEC, 0)
-+	if err != nil {
-+		return nil, err
-+	}
-+	return &NPUCtlDirectConn{fd: fd}, nil
-+}
-+
-+// Close closes the underlying /dev/zx279133-ctl descriptor.
-+func (c *NPUCtlDirectConn) Close() error {
-+	if c == nil || c.fd < 0 {
-+		return nil
-+	}
-+	fd := c.fd
-+	c.fd = -1
-+	return syscall.Close(fd)
-+}
-+
-+// PushDirectBatch submits IP addresses to the driver. Success only acknowledges the ioctl.
-+func (c *NPUCtlDirectConn) PushDirectBatch(addrs []netip.Addr, ttlSec uint16) error {
-+	if c == nil || c.fd < 0 {
-+		return ErrUnavailable
-+	}
-+	items := EncodeNPUDirectIPItems(addrs, ttlSec, false)
-+	for len(items) > 0 {
-+		chunk := items
-+		if len(chunk) > NPUTunV2DirectBatchMax {
-+			chunk = items[:NPUTunV2DirectBatchMax]
-+		}
-+		var req NPUTunV2Req
-+		req.Version = NPUCtlVersion
-+		req.Op = NPUTunV2OpDirectBatch
-+		req.DirectBatchCount = uint32(len(chunk))
-+		req.DirectBatchPtr = uint64(uintptr(unsafe.Pointer(&chunk[0])))
-+
-+		_, _, errno := syscall.Syscall(
-+			syscall.SYS_IOCTL,
-+			uintptr(c.fd),
-+			NPUCtlIocTunCfgV2,
-+			uintptr(unsafe.Pointer(&req)),
-+		)
-+		runtime.KeepAlive(chunk)
-+		runtime.KeepAlive(&req)
-+		if errno != 0 {
-+			return errno
-+		}
-+		items = items[len(chunk):]
-+	}
-+	return nil
-+}
-+
-+// StampOuterRawConnDSCP sets IP_TOS (or IPV6_TCLASS) to (dscp & 0x3f) << 2,
-+// preserving the low 2 ECN bits so Linux TCP ECN and SQM-NPU v6.1 DSCP6 coexist.
 +func StampOuterRawConnDSCP(rawConn syscall.RawConn, isIPv6 bool, dscp uint8) bool {
 +	if rawConn == nil || (dscp&0x3f) == 0 {
 +		return false
@@ -11301,134 +9567,24 @@ index 0000000000000000000000000000000000000000..e27e1ed45e77dbc450458ec9e4ab1916
 +	})
 +	return applied
 +}
-diff --git a/third_party/go-zx279133-sec/npu_tun_v2_other.go b/third_party/go-zx279133-sec/npu_tun_v2_other.go
+diff --git a/third_party/go-zx279133-sec/qos_linux_test.go b/third_party/go-zx279133-sec/qos_linux_test.go
 new file mode 100644
-index 0000000000000000000000000000000000000000..34dda83f8e83fd84e4a742f6986fe14fa2414a6e
+index 0000000000000000000000000000000000000000..7398da9784a92954c808785c41cb04633f36f239
 --- /dev/null
-+++ b/third_party/go-zx279133-sec/npu_tun_v2_other.go
-@@ -0,0 +1,27 @@
-+//go:build !linux
++++ b/third_party/go-zx279133-sec/qos_linux_test.go
+@@ -0,0 +1,64 @@
++//go:build linux
 +
 +// SPDX-License-Identifier: MIT
 +package zx279133sec
 +
 +import (
-+	"net/netip"
-+	"syscall"
-+)
-+
-+type NPUCtlDirectConn struct{}
-+
-+func OpenNPUCtlDirect() (*NPUCtlDirectConn, error) {
-+	return nil, ErrUnavailable
-+}
-+
-+func (c *NPUCtlDirectConn) Close() error {
-+	return nil
-+}
-+
-+func (c *NPUCtlDirectConn) PushDirectBatch(_ []netip.Addr, _ uint16) error {
-+	return ErrUnavailable
-+}
-+
-+func StampOuterRawConnDSCP(rawConn syscall.RawConn, _ bool, dscp uint8) bool {
-+	return rawConn != nil && (dscp&0x3f) != 0
-+}
-diff --git a/third_party/go-zx279133-sec/npu_tun_v2_test.go b/third_party/go-zx279133-sec/npu_tun_v2_test.go
-new file mode 100644
-index 0000000000000000000000000000000000000000..531d3c3a6820235d64d22b0c63f4eb21cf966122
---- /dev/null
-+++ b/third_party/go-zx279133-sec/npu_tun_v2_test.go
-@@ -0,0 +1,131 @@
-+// SPDX-License-Identifier: MIT
-+package zx279133sec
-+
-+import (
-+	"context"
 +	"net"
-+	"net/netip"
 +	"syscall"
 +	"testing"
-+	"unsafe"
 +)
 +
-+type mockRawSocketConn struct {
-+	net.Conn
-+}
-+
-+func (mockRawSocketConn) SyscallConn() (syscall.RawConn, error) {
-+	return mockRawControl{}, nil
-+}
-+
-+type mockRawControl struct{}
-+
-+func (mockRawControl) Control(fn func(fd uintptr)) error {
-+	if fn != nil {
-+		fn(0)
-+	}
-+	return nil
-+}
-+func (mockRawControl) Read(func(fd uintptr) bool) error  { return nil }
-+func (mockRawControl) Write(func(fd uintptr) bool) error { return nil }
-+
-+// TestNPUTunV2UAPIBinaryLayout verifies byte-exact field offsets of NPUTunV2Req (216 B)
-+// and NPUDirectIPItem (20 B) against Linux include/uapi/linux/zte_npu_ctl.h.
-+func TestNPUTunV2UAPIBinaryLayout(t *testing.T) {
-+	if got := uintptr(NPUCtlIocTunCfgV2); got != 0xc0d84e0e {
-+		t.Fatalf("NPUCtlIocTunCfgV2 = 0x%x, want 0xc0d84e0e (_IOWR('N', 0x0e, 216))", got)
-+	}
-+	var req NPUTunV2Req
-+	checks := []struct {
-+		name string
-+		off  uintptr
-+		want uintptr
-+	}{
-+		{"Version", unsafe.Offsetof(req.Version), 0},
-+		{"Op", unsafe.Offsetof(req.Op), 4},
-+		{"Flags", unsafe.Offsetof(req.Flags), 8},
-+		{"RouteFwmark", unsafe.Offsetof(req.RouteFwmark), 12},
-+		{"TunName", unsafe.Offsetof(req.TunName), 16},
-+		{"LanName", unsafe.Offsetof(req.LanName), 32},
-+		{"FakeIP4Net", unsafe.Offsetof(req.FakeIP4Net), 48},
-+		{"FakeIP4Plen", unsafe.Offsetof(req.FakeIP4Plen), 52},
-+		{"FakeIP6Plen", unsafe.Offsetof(req.FakeIP6Plen), 53},
-+		{"LanMacCount", unsafe.Offsetof(req.LanMacCount), 54},
-+		{"FakeIP6Hi", unsafe.Offsetof(req.FakeIP6Hi), 56},
-+		{"FakeIP6Lo", unsafe.Offsetof(req.FakeIP6Lo), 64},
-+		{"BypassV4Count", unsafe.Offsetof(req.BypassV4Count), 72},
-+		{"DirectBatchCount", unsafe.Offsetof(req.DirectBatchCount), 88},
-+		{"PortBitmapBytes", unsafe.Offsetof(req.PortBitmapBytes), 92},
-+		{"BypassV4Ptr", unsafe.Offsetof(req.BypassV4Ptr), 96},
-+		{"DirectBatchPtr", unsafe.Offsetof(req.DirectBatchPtr), 144},
-+		{"StatusFlags", unsafe.Offsetof(req.StatusFlags), 152},
-+		{"DirectHTEntries", unsafe.Offsetof(req.DirectHTEntries), 156},
-+		{"RXFakeIPHits", unsafe.Offsetof(req.RXFakeIPHits), 160},
-+		{"RXDirectHTHits", unsafe.Offsetof(req.RXDirectHTHits), 192},
-+		{"TXDLDirectPkts", unsafe.Offsetof(req.TXDLDirectPkts), 200},
-+		{"TXDLSQMPunts", unsafe.Offsetof(req.TXDLSQMPunts), 208},
-+	}
-+	for _, c := range checks {
-+		if c.off != c.want {
-+			t.Fatalf("NPUTunV2Req.%s offset = %d, want %d", c.name, c.off, c.want)
-+		}
-+	}
-+
-+	items := EncodeNPUDirectIPItems([]netip.Addr{
-+		netip.MustParseAddr("223.5.5.5"),
-+		netip.MustParseAddr("2400:3200::1"),
-+	}, 1800, false)
-+	if len(items) != 2 {
-+		t.Fatalf("expected 2 encoded items, got %d", len(items))
-+	}
-+	if items[0].Family != 2 || items[0].TTLSec != 1800 || items[0].Addr[0] != 223 || items[0].Addr[3] != 5 {
-+		t.Fatalf("unexpected IPv4 NPUDirectIPItem: %+v", items[0])
-+	}
-+	if items[1].Family != 10 || items[1].Addr[0] != 0x24 || items[1].Addr[1] != 0x00 || items[1].Addr[15] != 0x01 {
-+		t.Fatalf("unexpected IPv6 NPUDirectIPItem: %+v", items[1])
-+	}
-+}
-+
-+func TestSQMTunnelQoSClassificationAndContextStamping(t *testing.T) {
++func TestSQMTunnelQoSClassificationAndStamping(t *testing.T) {
 +	if got := ClassifyInnerFlowDSCP(DSCPEF, false, 443, ""); got != DSCPEF {
 +		t.Fatalf("explicit inner DSCP EF must be preserved, got %d", got)
 +	}
@@ -11448,29 +9604,53 @@ index 0000000000000000000000000000000000000000..531d3c3a6820235d64d22b0c63f4eb21
 +		t.Fatalf("HTTPS TCP:443 unmarked must keep CS0 (0), got %d", got)
 +	}
 +
-+	c1, c2 := net.Pipe()
-+	defer c1.Close()
-+	defer c2.Close()
-+	sock := mockRawSocketConn{Conn: c1}
-+
-+	// Proxy flow with gaming UDP port must stamp outer socket.
-+	ctxProxy := WithFlowQoSContext(context.Background(), 0, true, 27015, false)
-+	if !StampOuterConnFromContext(ctxProxy, sock, false) {
-+		t.Fatalf("expected outer proxy socket stamped for gaming UDP flow")
++	t.Setenv(EnvPrismSQMTunnelQoS, "1")
++	sock, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
++	if err != nil {
++		t.Fatal(err)
 +	}
-+
-+	// Direct flow with 0 innerDSCP must NOT re-mark outer socket.
-+	ctxDirect := WithFlowQoSContext(context.Background(), 0, true, 27015, true)
-+	if StampOuterConnFromContext(ctxDirect, sock, false) {
-+		t.Fatalf("unmarked DIRECT flow must not alter socket DSCP")
++	defer sock.Close()
++	if StampOuterConnForFlow(sock, false, 0, "tcp", 443, "") {
++		t.Fatal("unmarked traffic should leave the socket unchanged")
 +	}
-+
-+	// Env disable PRISM_SQM_TUNNEL_QOS=0 must suppress stamping.
++	if !StampOuterConnForFlow(sock, false, 0, "udp", 27015, "") {
++		t.Fatal("expected CS5 on the outer socket")
++	}
 +	t.Setenv(EnvPrismSQMTunnelQoS, "0")
-+	if StampOuterConnFromContext(ctxProxy, sock, false) {
-+		t.Fatalf("PRISM_SQM_TUNNEL_QOS=0 must disable outer socket DSCP stamping")
++	if StampOuterConnForFlow(sock, false, 0, "udp", 53, "dns") {
++		t.Fatal("disabled tagging should leave CS5 intact")
++	}
++	raw, err := sock.SyscallConn()
++	if err != nil {
++		t.Fatal(err)
++	}
++	var tos int
++	if controlErr := raw.Control(func(fd uintptr) {
++		tos, err = syscall.GetsockoptInt(int(fd), syscall.IPPROTO_IP, syscall.IP_TOS)
++	}); controlErr != nil {
++		t.Fatal(controlErr)
++	}
++	if err != nil {
++		t.Fatal(err)
++	}
++	if tos>>2 != DSCPCS5 {
++		t.Fatalf("outer socket DSCP = %d, want CS5", tos>>2)
 +	}
 +}
+diff --git a/third_party/go-zx279133-sec/qos_other.go b/third_party/go-zx279133-sec/qos_other.go
+new file mode 100644
+index 0000000000000000000000000000000000000000..dba6d13d931df842beef4951568c8af0c238745d
+--- /dev/null
++++ b/third_party/go-zx279133-sec/qos_other.go
+@@ -0,0 +1,8 @@
++//go:build !linux
++
++// SPDX-License-Identifier: MIT
++package zx279133sec
++
++import "syscall"
++
++func StampOuterRawConnDSCP(syscall.RawConn, bool, uint8) bool { return false }
 diff --git a/third_party/go-zx279133-sec/sec_linux.go b/third_party/go-zx279133-sec/sec_linux.go
 new file mode 100644
 index 0000000000000000000000000000000000000000..5999655c8c80b63c9425d27615a303341053124b
@@ -12320,10 +10500,10 @@ index 0000000000000000000000000000000000000000..9d518c3fb0467ca144869e28a7f24ba6
 +}
 diff --git a/third_party/go-zx279133-sec/sec_test.go b/third_party/go-zx279133-sec/sec_test.go
 new file mode 100644
-index 0000000000000000000000000000000000000000..3d98eaf6dcf907aea7d7cb41dda3a8306f7b6502
+index 0000000000000000000000000000000000000000..964d721cb2dcfe2ce664702f585b64201202b778
 --- /dev/null
 +++ b/third_party/go-zx279133-sec/sec_test.go
-@@ -0,0 +1,462 @@
+@@ -0,0 +1,481 @@
 +// SPDX-License-Identifier: MIT
 +package zx279133sec
 +
@@ -12336,6 +10516,7 @@ index 0000000000000000000000000000000000000000..3d98eaf6dcf907aea7d7cb41dda3a830
 +	"encoding/hex"
 +	"io"
 +	"net"
++	"slices"
 +	"sync"
 +	"sync/atomic"
 +	"testing"
@@ -12446,8 +10627,8 @@ index 0000000000000000000000000000000000000000..3d98eaf6dcf907aea7d7cb41dda3a830
 +	d.ReleaseSlot(0)
 +	d.ReleaseSlot(65536)
 +
-+	if _, err := d.AllocSession(AlgAES256GCM, nil); err == nil {
-+		t.Fatalf("expected error for empty key")
++	if _, err := d.AllocSession(AlgAES256GCM, nil); err != ErrInvalidArg {
++		t.Fatalf("empty key: %v", err)
 +	}
 +	if _, err := d.AllocSession(AlgAES256GCM, make([]byte, 32)); err != ErrUnavailable {
 +		t.Fatalf("expected ErrUnavailable on nil Device AllocSession, got %v", err)
@@ -12542,22 +10723,29 @@ index 0000000000000000000000000000000000000000..3d98eaf6dcf907aea7d7cb41dda3a830
 +	if !shouldTriggerGCRetry(&last, t0) {
 +		t.Fatalf("first GC retry should trigger")
 +	}
-+	if shouldTriggerGCRetry(&last, t0.Add(2*time.Second)) {
-+		t.Fatalf("GC retry inside 5s cooldown must be suppressed")
++	if shouldTriggerGCRetry(&last, t0.Add(gcRetryCooldown-time.Nanosecond)) {
++		t.Fatalf("GC retry inside cooldown must be suppressed")
 +	}
-+	if !shouldTriggerGCRetry(&last, t0.Add(6*time.Second)) {
-+		t.Fatalf("GC retry after 5s cooldown should trigger")
++	if !shouldTriggerGCRetry(&last, t0.Add(gcRetryCooldown)) {
++		t.Fatalf("GC retry after cooldown should trigger")
 +	}
 +}
 +
 +func TestAESCCMVectorAndRoundtrip(t *testing.T) {
-+	// NIST SP 800-38C / RFC 3610 compatible vector with 12-byte nonce (L=3) and 16-byte tag.
 +	key := mustHex(t, "404142434445464748494a4b4c4d4e4f")
 +	nonce := mustHex(t, "101112131415161718191a1b")
 +	aad := mustHex(t, "000102030405060708090a0b0c0d0e0f10111213")
 +	pt := mustHex(t, "202122232425262728292a2b2c2d2e2f3031323334353637")
 +
-+	for _, tagSize := range []int{8, 16} {
++	// OpenSSL AES-128-CCM vectors for the inputs above.
++	for _, tc := range []struct {
++		size int
++		want string
++	}{
++		{8, "e3b201a9f5b71a7a9b1ceaeccd97e70b6176aad9a4428aa5484392fbc1b09951"},
++		{16, "e3b201a9f5b71a7a9b1ceaeccd97e70b6176aad9a4428aa5c87ae488918de93f17dd3e4934347f44"},
++	} {
++		tagSize := tc.size
 +		aead, err := NewAESCCM(key, tagSize)
 +		if err != nil {
 +			t.Fatalf("NewAESCCM(tag=%d) failed: %v", tagSize, err)
@@ -12569,8 +10757,8 @@ index 0000000000000000000000000000000000000000..3d98eaf6dcf907aea7d7cb41dda3a830
 +		}
 +
 +		ct := aead.Seal(nil, nonce, pt, aad)
-+		if len(ct) != len(pt)+tagSize {
-+			t.Fatalf("unexpected CCM ct len: %d", len(ct))
++		if !bytes.Equal(ct, mustHex(t, tc.want)) {
++			t.Fatalf("CCM vector mismatch (tag=%d): %x", tagSize, ct)
 +		}
 +		got, err := aead.Open(nil, nonce, ct, aad)
 +		if err != nil || !bytes.Equal(got, pt) {
@@ -12595,17 +10783,15 @@ index 0000000000000000000000000000000000000000..3d98eaf6dcf907aea7d7cb41dda3a830
 +}
 +
 +func TestAESCTRCBCECBHMACRoundtrip(t *testing.T) {
-+	// 1) 128-bit big-endian counter carry test.
 +	var ctr [16]byte
 +	for i := 8; i < 16; i++ {
 +		ctr[i] = 0xff
 +	}
 +	addCounterBE128(&ctr, 2)
-+	if ctr[7] != 1 || ctr[15] != 1 {
++	if ctr != [16]byte{7: 1, 15: 1} {
 +		t.Fatalf("addCounterBE128 carry failed: %x", ctr)
 +	}
 +
-+	// 2) AES-128/192/256-CTR arbitrary chunking vs stdlib.
 +	iv := mustHex(t, "000102030405060708090a0b0c0d0e0f")
 +	plain := bytes.Repeat([]byte("zx279133-sec-ctr-test!"), 120)
 +	for _, klen := range []int{16, 24, 32} {
@@ -12634,7 +10820,6 @@ index 0000000000000000000000000000000000000000..3d98eaf6dcf907aea7d7cb41dda3a830
 +		}
 +	}
 +
-+	// 3) AES-128/192/256-CBC with SetIV, in-place decrypt, and concurrent StatelessCBC.
 +	cbcPlain := bytes.Repeat([]byte("0123456789abcdef"), 128) // 2048 bytes
 +	for _, klen := range []int{16, 24, 32} {
 +		key := bytes.Repeat([]byte{byte(klen + 3)}, klen)
@@ -12672,6 +10857,10 @@ index 0000000000000000000000000000000000000000..3d98eaf6dcf907aea7d7cb41dda3a830
 +		dec.SetIV(iv2)
 +		ct2 := make([]byte, len(cbcPlain))
 +		enc.CryptBlocks(ct2, cbcPlain)
++		cipher.NewCBCEncrypter(blk, iv2).CryptBlocks(wantCT, cbcPlain)
++		if !bytes.Equal(ct2, wantCT) {
++			t.Fatalf("AES-%d-CBC did not apply new IV", klen*8)
++		}
 +		pt2 := make([]byte, len(cbcPlain))
 +		dec.CryptBlocks(pt2, ct2)
 +		if !bytes.Equal(pt2, cbcPlain) {
@@ -12693,6 +10882,10 @@ index 0000000000000000000000000000000000000000..3d98eaf6dcf907aea7d7cb41dda3a830
 +				cBuf := make([]byte, len(cbcPlain))
 +				pBuf := make([]byte, len(cbcPlain))
 +				sEnc.CryptWithIV(cBuf, cbcPlain, piv[:])
++				cipher.NewCBCEncrypter(blk, piv[:]).CryptBlocks(pBuf, cbcPlain)
++				if !bytes.Equal(cBuf, pBuf) {
++					t.Errorf("StatelessCBC ignored IV for worker %d", id)
++				}
 +				sDec.CryptWithIV(pBuf, cBuf, piv[:])
 +				if !bytes.Equal(pBuf, cbcPlain) {
 +					t.Errorf("StatelessCBC mismatch for goroutine %d", id)
@@ -12702,7 +10895,6 @@ index 0000000000000000000000000000000000000000..3d98eaf6dcf907aea7d7cb41dda3a830
 +		wg.Wait()
 +	}
 +
-+	// 4) AES-128/192/256-ECB.
 +	for _, klen := range []int{16, 24, 32} {
 +		key := bytes.Repeat([]byte{byte(klen + 7)}, klen)
 +		ecb, err := NewAESECB(key)
@@ -12712,6 +10904,11 @@ index 0000000000000000000000000000000000000000..3d98eaf6dcf907aea7d7cb41dda3a830
 +		ct := make([]byte, len(cbcPlain))
 +		pt := make([]byte, len(cbcPlain))
 +		ecb.EncryptBlocks(ct, cbcPlain)
++		block, _ := aes.NewCipher(key)
++		block.Encrypt(pt[:16], cbcPlain[:16])
++		if !bytes.Equal(ct, bytes.Repeat(pt[:16], len(ct)/16)) {
++			t.Fatalf("AES-%d-ECB block mismatch", klen*8)
++		}
 +		ecb.DecryptBlocks(pt, ct)
 +		_ = ecb.Close()
 +		if !bytes.Equal(pt, cbcPlain) {
@@ -12719,7 +10916,6 @@ index 0000000000000000000000000000000000000000..3d98eaf6dcf907aea7d7cb41dda3a830
 +		}
 +	}
 +
-+	// 5) HMAC-SHA256 RFC 4231 Test Case 2 ("Jefe").
 +	h, err := NewHMACSHA256([]byte("Jefe"))
 +	if err != nil {
 +		t.Fatalf("NewHMACSHA256: %v", err)
@@ -12738,9 +10934,12 @@ index 0000000000000000000000000000000000000000..3d98eaf6dcf907aea7d7cb41dda3a830
 +	if AlgName(AlgAES128GCM) != "aes-128-gcm" || AlgName(AlgAES192CTR) != "aes-192-ctr" || AlgName(AlgHMACSHA256) != "hmac-sha256" {
 +		t.Fatalf("unexpected AlgName output")
 +	}
-+	names := SupportedAlgNames(0x1ffffe)
-+	if len(names) != 20 {
-+		t.Fatalf("expected 20 algorithms in mask 0x1ffffe, got %d (%v)", len(names), names)
++	if got := SupportedAlgNames((1 << AlgMax) - 2); len(got) != int(AlgMax)-1 {
++		t.Fatalf("incomplete algorithm list: %v", got)
++	}
++	mask := uint64(1<<AlgAES128GCM | 1<<AlgHMACSHA256 | 1<<AlgAES192CTR | 1<<63)
++	if got := SupportedAlgNames(mask); !slices.Equal(got, []string{"aes-128-gcm", "hmac-sha256", "aes-192-ctr"}) {
++		t.Fatalf("unexpected mask decoding: %v", got)
 +	}
 +
 +	ResetTelemetry()
@@ -12773,7 +10972,7 @@ index 0000000000000000000000000000000000000000..3d98eaf6dcf907aea7d7cb41dda3a830
 +
 +	ResetTelemetry()
 +	snap2 := SnapshotTelemetry()
-+	if snap2.AESGCM.TX.HWOps != 0 || snap2.AESGCM.RX.HWOps != 0 || snap2.AESCBC.TX.HWOps != 0 {
++	if snap2 != (TelemetrySnapshot{}) {
 +		t.Fatalf("ResetTelemetry did not zero counters: %+v", snap2)
 +	}
 +}
@@ -13802,10 +12001,10 @@ index 0000000000000000000000000000000000000000..21a6dcebe51dbd1d4887783e5e5ea10b
 +}
 diff --git a/third_party/go-zx279133-sec/ss_arena_test.go b/third_party/go-zx279133-sec/ss_arena_test.go
 new file mode 100644
-index 0000000000000000000000000000000000000000..e88855d7bc5c7e7e69f52d3f64d6088bb0841dcf
+index 0000000000000000000000000000000000000000..c957a715e3b57c4c473253efbf2113faa13dbb93
 --- /dev/null
 +++ b/third_party/go-zx279133-sec/ss_arena_test.go
-@@ -0,0 +1,269 @@
+@@ -0,0 +1,292 @@
 +// SPDX-License-Identifier: MIT
 +package zx279133sec
 +
@@ -13813,10 +12012,10 @@ index 0000000000000000000000000000000000000000..e88855d7bc5c7e7e69f52d3f64d6088b
 +	"bytes"
 +	"crypto/aes"
 +	"crypto/cipher"
-+	"crypto/rand"
 +	"encoding/binary"
 +	"errors"
 +	"io"
++	"math/rand"
 +	"testing"
 +	"unsafe"
 +)
@@ -13852,6 +12051,7 @@ index 0000000000000000000000000000000000000000..e88855d7bc5c7e7e69f52d3f64d6088b
 +func encodeStandardSS(t *testing.T, aead cipher.AEAD, payload []byte, maxChunk int) []byte {
 +	t.Helper()
 +	var nonce [12]byte
++	var counter uint64
 +	var out bytes.Buffer
 +	for len(payload) > 0 {
 +		n := len(payload)
@@ -13861,17 +12061,20 @@ index 0000000000000000000000000000000000000000..e88855d7bc5c7e7e69f52d3f64d6088b
 +		var lenPlain [2]byte
 +		binary.BigEndian.PutUint16(lenPlain[:], uint16(n))
 +		out.Write(aead.Seal(nil, nonce[:], lenPlain[:], nil))
-+		SSIncreaseNonce(nonce[:])
++		counter++
++		binary.LittleEndian.PutUint64(nonce[:], counter)
 +		out.Write(aead.Seal(nil, nonce[:], payload[:n], nil))
-+		SSIncreaseNonce(nonce[:])
++		counter++
++		binary.LittleEndian.PutUint64(nonce[:], counter)
 +		payload = payload[n:]
 +	}
 +	return out.Bytes()
 +}
 +
 +func TestSSWriteSlotBatch_ExactWireInteropAndBatching(t *testing.T) {
++	rng := rand.New(rand.NewSource(42))
 +	key := make([]byte, 32)
-+	_, _ = rand.Read(key)
++	_, _ = rng.Read(key)
 +	blk, err := aes.NewCipher(key)
 +	if err != nil {
 +		t.Fatal(err)
@@ -13889,13 +12092,13 @@ index 0000000000000000000000000000000000000000..e88855d7bc5c7e7e69f52d3f64d6088b
 +	}{
 +		{"small_64B", 64, 0x3FFF, 2},
 +		{"one_16K_chunk", 0x3FFF, 0x3FFF, 2},
-+		{"two_chunks_32K", 32768, 0x3FFF, 6},      // 16383 + 16383 + 2 -> 3 chunks = 6 ops in 1 ioctl!
++		{"two_chunks_32K", 32768, 0x3FFF, 6},        // 16383 + 16383 + 2 -> 3 chunks = 6 ops in 1 ioctl!
 +		{"three_chunks_49K", 3 * 0x3FFF, 0x3FFF, 6}, // exact 3 chunks in 1 ioctl!
 +		{"ss2022_32K", 32734, 32734, 2},
 +	} {
 +		t.Run(tc.name, func(t *testing.T) {
 +			plain := make([]byte, tc.size)
-+			_, _ = rand.Read(plain)
++			_, _ = rng.Read(plain)
 +			wantWire := encodeStandardSS(t, sw, plain, tc.maxChunk)
 +
 +			slotBuf := make([]byte, DefaultSlotSize)
@@ -13917,6 +12120,9 @@ index 0000000000000000000000000000000000000000..e88855d7bc5c7e7e69f52d3f64d6088b
 +				if err != nil {
 +					t.Fatalf("ssWriteSlotBatch: %v", err)
 +				}
++				if consumed <= 0 || consumed > len(rem) {
++					t.Fatalf("invalid consumed count %d for %d bytes", consumed, len(rem))
++				}
 +				for i := 0; i < nFrames; i++ {
 +					gotWire.Write(frames[i])
 +				}
@@ -13933,13 +12139,14 @@ index 0000000000000000000000000000000000000000..e88855d7bc5c7e7e69f52d3f64d6088b
 +}
 +
 +func TestSSDecodeSlotFrames_PipelinedBatch2AndFragmented(t *testing.T) {
++	rng := rand.New(rand.NewSource(42))
 +	key := make([]byte, 32)
-+	_, _ = rand.Read(key)
++	_, _ = rng.Read(key)
 +	blk, _ := aes.NewCipher(key)
 +	sw, _ := cipher.NewGCM(blk)
 +
 +	plain := make([]byte, 5*0x3FFF+777)
-+	_, _ = rand.Read(plain)
++	_, _ = rng.Read(plain)
 +	wire := encodeStandardSS(t, sw, plain, 0x3FFF)
 +
 +	for _, tc := range []struct {
@@ -13964,10 +12171,14 @@ index 0000000000000000000000000000000000000000..e88855d7bc5c7e7e69f52d3f64d6088b
 +			var out bytes.Buffer
 +
 +			for out.Len() < len(plain) {
++				prev := srcPos
 +				if len(r.plainStash) > 0 {
 +					n, err := r.ReadInto(nonce[:], dst, nil, nil)
 +					if err != nil {
 +						t.Fatal(err)
++					}
++					if n == 0 {
++						t.Fatal("stashed data made no progress")
 +					}
 +					out.Write(dst[:n])
 +					continue
@@ -13995,12 +12206,15 @@ index 0000000000000000000000000000000000000000..e88855d7bc5c7e7e69f52d3f64d6088b
 +				if err != nil {
 +					t.Fatalf("decodeSlotFrames: %v", err)
 +				}
++				if n == 0 && srcPos == prev {
++					t.Fatal("decoder made no progress")
++				}
 +				out.Write(dst[:n])
 +			}
 +			if !bytes.Equal(out.Bytes(), plain) {
 +				t.Fatalf("decrypted mismatch: got %d B, want %d B", out.Len(), len(plain))
 +			}
-+			if tc.wantPipe2 && maxOps < 2 {
++			if calls == 0 || (tc.wantPipe2 && maxOps < 2) {
 +				t.Fatalf("expected pipelined SUBMIT_BATCH(2), got maxOps=%d", maxOps)
 +			}
 +		})
@@ -14008,13 +12222,14 @@ index 0000000000000000000000000000000000000000..e88855d7bc5c7e7e69f52d3f64d6088b
 +}
 +
 +func TestSSDecodeSlotFrames_AuthFailureRejected(t *testing.T) {
++	rng := rand.New(rand.NewSource(42))
 +	key := make([]byte, 32)
-+	_, _ = rand.Read(key)
++	_, _ = rng.Read(key)
 +	blk, _ := aes.NewCipher(key)
 +	sw, _ := cipher.NewGCM(blk)
 +
 +	plain := make([]byte, 20000)
-+	_, _ = rand.Read(plain)
++	_, _ = rng.Read(plain)
 +	wire := encodeStandardSS(t, sw, plain, 0x3FFF)
 +
 +	// Corrupt 2nd frame's length tag (pipelined op[1] in SUBMIT_BATCH(2)).
@@ -14034,19 +12249,20 @@ index 0000000000000000000000000000000000000000..e88855d7bc5c7e7e69f52d3f64d6088b
 +		},
 +		false,
 +	)
-+	if !errors.Is(err, ErrAuthFailed) {
++	if maxOps != 2 || !errors.Is(err, ErrAuthFailed) {
 +		t.Fatalf("expected ErrAuthFailed on corrupted pipelined hdr, got %v", err)
 +	}
 +}
 +
 +func TestSSSoftwareFallbackRoundTrip(t *testing.T) {
++	rng := rand.New(rand.NewSource(42))
 +	key := make([]byte, 16)
-+	_, _ = rand.Read(key)
++	_, _ = rng.Read(key)
 +	blk, _ := aes.NewCipher(key)
 +	sw, _ := cipher.NewGCM(blk)
 +
 +	plain := make([]byte, 40000)
-+	_, _ = rand.Read(plain)
++	_, _ = rng.Read(plain)
 +
 +	var wire bytes.Buffer
 +	var txNonce, rxNonce [12]byte
@@ -14056,11 +12272,17 @@ index 0000000000000000000000000000000000000000..e88855d7bc5c7e7e69f52d3f64d6088b
 +		t.Fatalf("WriteChunks: n=%d err=%v", n, err)
 +	}
 +
++	if !bytes.Equal(wire.Bytes(), encodeStandardSS(t, sw, plain, 0x3FFF)) {
++		t.Fatal("software fallback wire mismatch")
++	}
 +	r := NewSSArenaReader(sw, 0x3FFF)
 +	var got bytes.Buffer
 +	buf := make([]byte, 7000)
 +	for {
 +		m, err := r.ReadInto(rxNonce[:], buf, &wire, nil)
++		if m == 0 && err == nil {
++			t.Fatal("software reader made no progress")
++		}
 +		if m > 0 {
 +			got.Write(buf[:m])
 +		}

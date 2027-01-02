@@ -11,20 +11,24 @@ ip link add wan type dummy
 ip addr add 192.0.2.2/24 dev wan
 ip link set wan up
 ip route add default via 192.0.2.1 dev wan
+table=$(jq -er '.inbounds[] | select(.type=="tun") | .iproute2_table_index' tests/native.json)
+has_rule() {
+    ip -4 rule | grep -Eq "lookup $table([[:space:]]|$)"
+}
 before=$(ip -4 rule)
+if has_rule; then exit 1; fi
 for round in 1 2; do
     "$@" run -c tests/native.json &
     pid=$!
     trap 'kill "$pid" 2>/dev/null || true; wait "$pid" 2>/dev/null || true' EXIT
     for _ in {1..24}; do
-        if ip -4 rule | grep -q 'lookup 2024'; then break; fi
+        if has_rule; then break; fi
         kill -0 "$pid" || exit 1
         sleep 0.5
     done
     ip -4 rule
-    ip -4 rule | grep -q 'lookup 2024'
-    ip route show table 2024 | grep -q 'dev'
-    sleep 1
+    has_rule
+    ip route show table "$table" | grep -q 'dev'
     kill -TERM "$pid"
     wait "$pid"
     trap - EXIT

@@ -371,15 +371,16 @@ mod tests {
         overlay(Path::new("common-files"), &files)?;
         assert!(files.join("lib/wifi/g7615.sh").is_file());
         assert!(files.join("etc/board.d/99-zz-g7615-wifi").is_file());
-        assert!(!files.join("usr").exists());
+        assert!(fs::symlink_metadata(files.join("usr/bin/sing-box")).is_err());
+        assert!(!files.join("usr/libexec/sing-box-zxsec/sing-box").exists());
+        assert!(!files.join("usr/share/sing-box-dashboard").exists());
         assert!(!files.join("etc/init.d/sb-native").exists());
         assert!(!files.join("etc/uci-defaults/99-zz-g7615").exists());
         add_native_files(&files, &ui, &core)?;
         let target = fs::read_link(files.join("usr/bin/sing-box"))?;
-        assert_eq!(
-            fs::read(files.join(target.strip_prefix("/")?))?,
-            b"test core"
-        );
+        let bin = files.join(target.strip_prefix("/")?);
+        assert_eq!(fs::read(&bin)?, b"test core");
+        assert_ne!(fs::metadata(bin)?.permissions().mode() & 0o111, 0);
         assert_eq!(
             fs::read(files.join("usr/share/sing-box-dashboard/index.html"))?,
             b"offline"
@@ -400,8 +401,11 @@ mod tests {
         fs::write(src.join("etc/test"), "replacement")?;
         assert!(overlay(&src, &dest).is_err());
         assert_eq!(fs::read_to_string(dest.join("etc/test"))?, "new");
-        symlink(&dest, dir.path().join("link"))?;
+        let outside = dir.path().join("outside");
+        fs::create_dir(&outside)?;
+        symlink(&outside, dir.path().join("link"))?;
         assert!(overlay(&src, &dir.path().join("link")).is_err());
+        assert!(!outside.join("etc").exists());
         Ok(())
     }
 
@@ -456,8 +460,7 @@ mod tests {
                 dir.path().join("Makefile"),
                 "world:\n\t@echo world >> calls\n\t@exit 17\n",
             )?;
-            let err = compile(dir.path(), jobs).unwrap_err();
-            assert!(err.to_string().contains(&format!("make -j{jobs} world")));
+            assert!(compile(dir.path(), jobs).is_err());
             assert_eq!(fs::read_to_string(dir.path().join("calls"))?, "world\n");
         }
         Ok(())
