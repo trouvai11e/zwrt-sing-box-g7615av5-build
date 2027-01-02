@@ -9100,10 +9100,10 @@ index 0000000000000000000000000000000000000000..b0e6bc74bde7d5528749b15ad29be5b3
 +}
 diff --git a/third_party/go-zx279133-sec/arena_batch_linux.go b/third_party/go-zx279133-sec/arena_batch_linux.go
 new file mode 100644
-index 0000000000000000000000000000000000000000..b54320953682c2f69f136ad018c1294bad148260
+index 0000000000000000000000000000000000000000..53fc4fc7dcfec4fd9d17fdc076c36ccb5b39ae1c
 --- /dev/null
 +++ b/third_party/go-zx279133-sec/arena_batch_linux.go
-@@ -0,0 +1,98 @@
+@@ -0,0 +1,102 @@
 +//go:build linux
 +
 +// SPDX-License-Identifier: MIT
@@ -9127,6 +9127,8 @@ index 0000000000000000000000000000000000000000..b54320953682c2f69f136ad018c1294b
 +		it.Dst = g.Seal(out[:0], it.Nonce, it.Plaintext, it.AAD)
 +		return nil
 +	}
++	g.sessionMu.RLock()
++	defer g.sessionMu.RUnlock()
 +	if g.closed.Load() || g.dev == nil {
 +		return sealBatchSoftware(g.sw, items, FallbackClosed, true)
 +	}
@@ -9178,6 +9180,8 @@ index 0000000000000000000000000000000000000000..b54320953682c2f69f136ad018c1294b
 +		it.Dst = res
 +		return nil
 +	}
++	g.sessionMu.RLock()
++	defer g.sessionMu.RUnlock()
 +	if g.closed.Load() || g.dev == nil {
 +		return openBatchSoftware(g.sw, items, FallbackClosed, true)
 +	}
@@ -12160,10 +12164,10 @@ index 0000000000000000000000000000000000000000..531d3c3a6820235d64d22b0c63f4eb21
 +}
 diff --git a/third_party/go-zx279133-sec/sec_linux.go b/third_party/go-zx279133-sec/sec_linux.go
 new file mode 100644
-index 0000000000000000000000000000000000000000..5e4694091540d8fc7ac8004baa423d7d611a4502
+index 0000000000000000000000000000000000000000..5999655c8c80b63c9425d27615a303341053124b
 --- /dev/null
 +++ b/third_party/go-zx279133-sec/sec_linux.go
-@@ -0,0 +1,627 @@
+@@ -0,0 +1,634 @@
 +//go:build linux
 +
 +// SPDX-License-Identifier: MIT
@@ -12564,6 +12568,7 @@ index 0000000000000000000000000000000000000000..5e4694091540d8fc7ac8004baa423d7d
 +}
 +
 +type hwGCM struct {
++	sessionMu  sync.RWMutex
 +	dev        *Device
 +	sw         cipher.AEAD
 +	sessID     uint32
@@ -12634,7 +12639,9 @@ index 0000000000000000000000000000000000000000..5e4694091540d8fc7ac8004baa423d7d
 +
 +// Close explicitly frees the hardware-resident session slot before GC.
 +func (g *hwGCM) Close() error {
-+	if !g.closed.CompareAndSwap(false, true) {
++	g.sessionMu.Lock()
++	defer g.sessionMu.Unlock()
++	if g.closed.Swap(true) {
 +		return nil
 +	}
 +	runtime.SetFinalizer(g, nil)
@@ -12653,6 +12660,8 @@ index 0000000000000000000000000000000000000000..5e4694091540d8fc7ac8004baa423d7d
 +	pLen := len(plaintext)
 +	aLen := len(additionalData)
 +	outLen := pLen + gcmTagSize
++	g.sessionMu.RLock()
++	defer g.sessionMu.RUnlock()
 +	if g.closed.Load() {
 +		sdkStats.aesGCM.tx.recordSW(pLen, FallbackClosed)
 +		return g.sw.Seal(dst, nonce, plaintext, additionalData)
@@ -12723,6 +12732,8 @@ index 0000000000000000000000000000000000000000..5e4694091540d8fc7ac8004baa423d7d
 +	}
 +	pLen := len(ciphertext) - gcmTagSize
 +	aLen := len(additionalData)
++	g.sessionMu.RLock()
++	defer g.sessionMu.RUnlock()
 +	if g.closed.Load() {
 +		sdkStats.aesGCM.rx.recordSW(pLen, FallbackClosed)
 +		return g.sw.Open(dst, nonce, ciphertext, additionalData)
@@ -14088,10 +14099,10 @@ index 0000000000000000000000000000000000000000..4eb531d8dfdd904bdb9296961a7d0113
 +}
 diff --git a/third_party/go-zx279133-sec/ss_arena_linux.go b/third_party/go-zx279133-sec/ss_arena_linux.go
 new file mode 100644
-index 0000000000000000000000000000000000000000..58e1d929b12c7f727f506f488c70ba0035b03a97
+index 0000000000000000000000000000000000000000..ce256682a0cdcedad50ba62e3256819c5ff96ab5
 --- /dev/null
 +++ b/third_party/go-zx279133-sec/ss_arena_linux.go
-@@ -0,0 +1,361 @@
+@@ -0,0 +1,365 @@
 +//go:build linux
 +
 +// SPDX-License-Identifier: MIT
@@ -14121,6 +14132,16 @@ index 0000000000000000000000000000000000000000..58e1d929b12c7f727f506f488c70ba00
 +		break
 +	}
 +	return nil
++}
++
++func (g *hwGCM) submitSSBatch(off uint32, _ []byte, count int) error {
++	g.sessionMu.RLock()
++	defer g.sessionMu.RUnlock()
++	if g.closed.Load() {
++		return ErrUnavailable
++	}
++	_, err := g.dev.SubmitArenaBatch(off, uint32(count))
++	return err
 +}
 +
 +func (w *SSArenaWriter) writeChunksPlatform(nonce []byte, src []byte, dst io.Writer, dstRaw syscall.RawConn) (int, error) {
@@ -14154,10 +14175,7 @@ index 0000000000000000000000000000000000000000..58e1d929b12c7f727f506f488c70ba00
 +			src,
 +			slotOff,
 +			slotBuf,
-+			func(off uint32, _ []byte, count int) error {
-+				_, subErr := hw.dev.SubmitArenaBatch(off, uint32(count))
-+				return subErr
-+			},
++			hw.submitSSBatch,
 +			true,
 +			&frames,
 +		)
@@ -14280,10 +14298,7 @@ index 0000000000000000000000000000000000000000..58e1d929b12c7f727f506f488c70ba00
 +		return r.readIntoSoftware(nonce, dst, src)
 +	}
 +
-+	submitFn := func(off uint32, _ []byte, count int) error {
-+		_, err := hw.dev.SubmitArenaBatch(off, uint32(count))
-+		return err
-+	}
++	submitFn := hw.submitSSBatch
 +
 +	for {
 +		// If next frame exceeds hardware MaxDataLen or single 64 KiB Arena slot, use standard/large path.
