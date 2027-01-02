@@ -1,0 +1,158 @@
+'use strict';
+
+const { test } = require('node:test');
+const assert = require('node:assert/strict');
+const { execFileSync } = require('node:child_process');
+const { createHash } = require('node:crypto');
+const fs = require('node:fs');
+const { draft, select, publish } = require('../ci/release.cjs');
+const { parseLock } = require('../ci/upstream.cjs');
+
+const repo = 'trouvai11e/zwrt-sing-box-g7615av5-build';
+const sha = execFileSync('git', ['rev-parse', 'HEAD'], { encoding: 'utf8' }).trim();
+const lock = fs.readFileSync('versions.toml');
+const digest = data => createHash('sha256').update(data).digest('hex');
+
+for (const mode of ['full', 'sing-box']) test(mode + ' goes from a verified package to the original release', t => {
+    const root = process.cwd();
+    fs.mkdirSync('tmp', { recursive: true });
+    const work = fs.mkdtempSync(root + '/tmp/release-');
+    t.after(() => { process.chdir(root); fs.rmSync(work, { recursive: true }); });
+    process.chdir(work);
+    const path = process.env.PATH;
+    t.after(() => { process.env.PATH = path; });
+    process.env.PATH = work + ':' + path;
+    fs.writeFileSync('gh', '#!/bin/sh\ncase "$1" in release) cat ../../prior.json ;; api) echo behind ;; *) exit 1 ;; esac\n', { mode: 0o755 });
+    fs.writeFileSync('git', '#!/bin/sh\nif [ "$1" = log ]; then exit 0; fi\nexec /usr/bin/git "$@"\n', { mode: 0o755 });
+    fs.mkdirSync('tmp/release', { recursive: true });
+    fs.mkdirSync('tmp/receipt');
+    const full = mode === 'full';
+    const source = full ? 'latest' : 'pinned';
+    const versions = parseLock(lock.toString());
+    const info = {
+        schema: 1, commit: sha, mode, versions, target: 'zte_g7615av5',
+        sing_box_version: versions.sing_box.version + '-zxsec-' + sha.slice(0, 12),
+        zwrt_revision: 'r42-' + versions.zwrt.commit.slice(0, 10), zwrt_release: '25.12',
+    };
+    const files = { 'build-info.json': JSON.stringify(info), 'sing-box-linux-arm64-zxsec.gz': 'core' };
+    if (full) Object.assign(files, { 'sysupgrade.bin': 'sys', 'initramfs.itb': 'recovery', 'config.buildinfo': 'config' });
+    files.SHA256SUMS = Object.keys(files).sort().map(name => digest(files[name]) + '  ' + name + '\n').join('');
+    const assets = Object.entries(files).map(([name, data], i) => {
+        fs.writeFileSync('tmp/release/' + name, data);
+        return { id: 100 + i, name, size: Buffer.byteLength(data), digest: 'sha256:' + digest(data), state: 'uploaded' };
+    });
+    const tag = 'g7615av5-' + mode + '-123';
+    const release = { id: 42, tag_name: tag, target_commitish: sha, assets, draft: true, prerelease: false };
+    const env = {
+        GITHUB_REPOSITORY: repo, GITHUB_SHA: sha, GITHUB_REF: 'refs/heads/main', GITHUB_STEP_SUMMARY: 'summary',
+        GITHUB_RUN_ID: '123', GITHUB_RUN_ATTEMPT: '2', GITHUB_EVENT_NAME: full ? 'schedule' : 'workflow_dispatch',
+        SOURCE: source, MODE: mode, EXPECTED: digest(files.SHA256SUMS), LOCK: lock.toString('base64'), ARTIFACT_ID: '998',
+    };
+    let uploads = 0;
+    function upload() {
+        uploads++;
+        return { id: 42, tag_name: tag, asset_ids: Object.fromEntries(assets.map(a => [a.name, a.id])) };
+    }
+    for (const key of ['go', 'zig', 'dashboard', 'sing_box', 'zwrt']) {
+        const value = Object.values(versions[key]).at(-1);
+        const bad = Buffer.from(lock.toString().replace(value, 'wrong')).toString('base64');
+        assert.throws(() => draft({ ...env, LOCK: bad }, upload));
+    }
+    assert.throws(() => draft({ ...env, EXPECTED: '0'.repeat(64) }, upload));
+    draft(env, upload);
+    assert.equal(uploads, 1);
+    const receipt = 'tmp/receipt/build-record.json';
+    fs.copyFileSync('tmp/build-record.json', receipt);
+    const record = JSON.parse(fs.readFileSync(receipt));
+    assert.deepEqual(record.versions, versions);
+    assert.equal(record.source, source);
+    assert.equal(record.commit, sha);
+    const run = {
+        id: 123, head_sha: sha, head_repository: { full_name: repo }, head_branch: 'main', event: env.GITHUB_EVENT_NAME,
+        path: '.github/workflows/build.yml', run_attempt: 2, run_number: 7, status: 'completed', conclusion: 'success',
+    };
+    const artifact = (name, id) => ({
+        name, id, workflow_run: { id: 123, head_sha: sha }, expired: false, digest: 'sha256:' + 'a'.repeat(64),
+    });
+    const artifacts = [artifact(full ? 'build-record' : 'manual-record', 999), artifact('core-123', full ? 997 : 998)];
+    if (full) artifacts.push(artifact('firmware-123', 998));
+    const releases = [release], refs = [], tip = { sha };
+    let writes = 0;
+    function api(path, body) {
+        switch (path) {
+        case '/actions/runs/123': return run;
+        case '/actions/runs/123/artifacts?per_page=100': return { total_count: artifacts.length, artifacts };
+        case '/git/ref/heads/main': return { object: tip };
+        case '/releases?per_page=100&page=1': return releases;
+        case '/git/matching-refs/tags/' + tag: return refs;
+        case '/git/ref/tags/' + tag: return { object: { sha } };
+        case '/releases/42':
+            if (!body) return release;
+            writes++;
+            assert.equal(body.draft, false);
+            assert.equal(body.make_latest, String(full));
+            assert.ok(body.body.includes('/actions/runs/123') && body.body.includes('/actions/runs/456'));
+            assert.ok(!Object.hasOwn(body, 'assets'));
+            return Object.assign(release, body, { published_at: '2027-01-01' });
+        default: throw new Error('unexpected path ' + path);
+        }
+    }
+    const input = { ...env, BUILD_ID: '123', GITHUB_RUN_ID: '456', GITHUB_RUN_ATTEMPT: '1',
+        GITHUB_EVENT_NAME: 'workflow_dispatch', ACCEPTED: 'false', PUBLISH: 'false' };
+    input.GH_TOKEN = 'fixture';
+    input.PIN = JSON.stringify(select(input, api));
+    const verify = () => publish(input, api);
+    verify();
+    releases.push({ draft: false, prerelease: false, published_at: '2027-01-01', tag_name: tag.replace('123', '124') });
+    assert.throws(verify, /newer release/);
+    releases.pop();
+    releases.push({ draft: false, prerelease: false, published_at: '2026-12-30', assets, tag_name: tag.replace('123', '122') });
+    function previous(component, changes) {
+        const prior = structuredClone(info);
+        Object.assign(prior.versions[component], changes);
+        fs.writeFileSync('prior.json', JSON.stringify(prior));
+    }
+    previous('sing_box', { version: '9999.0.0' });
+    assert.throws(verify, /downgrade/);
+    previous('sing_box', { commit: 'a'.repeat(40) });
+    assert.throws(verify, /tag moved/);
+    if (full) {
+        previous('zwrt', { commit: 'a'.repeat(40) });
+        assert.throws(verify, /rewound/);
+    }
+    previous('sing_box', {});
+    verify();
+    releases.pop();
+    input.PUBLISH = 'true';
+    assert.throws(verify, /hardware acceptance/);
+    input.ACCEPTED = 'true';
+    for (const [obj, key, value] of [
+        [input, 'BUILD_ID', '../123'], [input, 'GITHUB_RUN_ATTEMPT', '2'], [input, 'GITHUB_REF', 'refs/heads/test'],
+        [run, 'path', '.github/workflows/validation.yml'], [run, 'conclusion', 'failure'], [run, 'run_attempt', 1],
+        [run, 'event', 'pull_request'], [run, 'head_sha', 'a'.repeat(40)], [tip, 'sha', 'b'.repeat(40)],
+        [artifacts[0], 'expired', true], [artifacts[0], 'id', 1001], [artifacts[1].workflow_run, 'id', 456],
+        [release, 'target_commitish', 'other'], [assets[0], 'id', 888], [assets[0], 'size', 0],
+        [assets[0], 'digest', 'sha256:bad'], [assets[0], 'state', 'new'],
+    ]) {
+        const old = obj[key];
+        obj[key] = value;
+        assert.throws(verify, undefined, key);
+        obj[key] = old;
+    }
+    for (const changes of [{ artifact_id: '111' }, { source: 'other' }, { lock: '' }, { versions: {} }, { files: {} }]) {
+        fs.writeFileSync(receipt, JSON.stringify({ ...record, ...changes }));
+        assert.throws(verify);
+    }
+    fs.writeFileSync(receipt, JSON.stringify(record));
+    const file = 'tmp/release/sing-box-linux-arm64-zxsec.gz';
+    fs.appendFileSync(file, 'bad');
+    assert.throws(verify);
+    fs.writeFileSync(file, 'core');
+    refs.push({ ref: 'refs/tags/' + tag });
+    assert.throws(verify, /tag already exists/);
+    refs.pop();
+    assert.equal(writes, 0);
+    verify();
+    assert.throws(verify, /already published/);
+    assert.equal(writes, 1);
+});

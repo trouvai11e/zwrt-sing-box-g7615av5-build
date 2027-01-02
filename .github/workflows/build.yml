@@ -1,52 +1,258 @@
-name: G7615AV5
+name: Build
 on:
+  schedule:
+    - cron: '0 0 * * *'
   workflow_dispatch:
     inputs:
       mode:
+        description: 构建内容
         type: choice
-        description: 构建模式
-        required: true
-        default: full
         options: [full, sing-box]
+        default: full
+      source:
+        description: 使用上游最新版本或仓库锁定版本
+        type: choice
+        options: [latest, pinned]
+        default: latest
+      cache:
+        description: 使用源码与编译缓存
+        type: boolean
+        default: true
 permissions:
   contents: read
 concurrency:
-  group: g7615av5-${{ github.run_id }}
+  group: build-${{ github.event_name == 'schedule' && 'daily' || github.run_id }}
   cancel-in-progress: false
+env:
+  MODE: ${{ inputs.mode || 'full' }}
+  SOURCE: ${{ inputs.source || 'latest' }}
+  USE_CACHE: ${{ github.event_name == 'schedule' || inputs.cache }}
 jobs:
-  compile:
+  resolve:
     if: github.repository == 'trouvai11e/zwrt-sing-box-g7615av5-build' && github.ref == 'refs/heads/main'
-    uses: ./.github/workflows/compile.yml
-    with:
-      mode: ${{ inputs.mode }}
-      source: ${{ github.sha }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      actions: read
+    outputs:
+      build: ${{ steps.plan.outputs.build }}
+      lock: ${{ steps.plan.outputs.lock }}
+      digest: ${{ steps.plan.outputs.digest }}
+    steps:
+      - &checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Resolve previous successful build or published firmware
+        id: previous
+        if: env.SOURCE == 'latest' && env.MODE == 'full'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: node ci/upstream.cjs previous
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        if: steps.previous.outputs.artifact != ''
+        with:
+          github-token: ${{ github.token }}
+          run-id: ${{ steps.previous.outputs.run }}
+          artifact-ids: ${{ steps.previous.outputs.artifact }}
+          merge-multiple: true
+          digest-mismatch: error
+          path: tmp/previous
+      - name: Pin upstream commits once
+        id: plan
+        env:
+          PREVIOUS: ${{ steps.previous.outputs.origin }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          test "$GITHUB_RUN_ATTEMPT" = 1 || { echo "Start a new run to resolve upstream versions again"; exit 1; }
+          node ci/upstream.cjs plan
+  core:
+    needs: resolve
+    if: needs.resolve.outputs.build == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    outputs: &package
+      checksum: ${{ steps.verify.outputs.checksum }}
+      artifact: ${{ steps.upload.outputs.artifact-id }}
+    steps:
+      - *checkout
+      - &lock
+        name: Verify checkout and apply the resolved lock
+        id: source
+        env:
+          LOCK: ${{ needs.resolve.outputs.lock }}
+          DIGEST: ${{ needs.resolve.outputs.digest }}
+        run: |
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          printf '%s' "$LOCK" | base64 -d > versions.toml
+          printf '%s  versions.toml\n' "$DIGEST" | sha256sum -c -
+      - name: Prepare and validate tools
+        run: bash ci/host.sh core && bash ci/validate.sh
+      - name: Build sing-box
+        id: build
+        run: bash ci/build.sh sing-box
+      - name: Verify sing-box
+        id: verify
+        env:
+          FOLDER: ${{ steps.build.outputs.folder }}
+        run: bash ci/build.sh verify sing-box
+      - name: Upload core artifact
+        id: upload
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: core-${{ github.run_id }}
+          path: ${{ steps.build.outputs.folder }}/
+          if-no-files-found: error
+          compression-level: 0
+  firmware:
+    needs: [resolve, core]
+    if: inputs.mode != 'sing-box' && needs.core.outputs.artifact != ''
+    runs-on: ubuntu-24.04
+    timeout-minutes: 360
+    outputs: *package
+    steps:
+      - *checkout
+      - *lock
+      - name: Prepare build host and check resources
+        run: |
+          node ci/runner.cjs sample "Runner"
+          bash ci/host.sh full
+          node ci/runner.cjs sample "Dependencies"
+      - name: Download core artifact
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          artifact-ids: ${{ needs.core.outputs.artifact }}
+          merge-multiple: true
+          digest-mismatch: error
+          path: tmp/input
+      - name: Check core manifest before restoring sources
+        env:
+          CORE_SUM: ${{ needs.core.outputs.checksum }}
+        run: printf '%s  tmp/input/SHA256SUMS\n' "$CORE_SUM" | sha256sum -c -
+      - name: Check disposable runner space before restoring caches
+        env:
+          VISIBILITY: ${{ github.event.repository.visibility }}
+          HOSTED: ${{ runner.environment }}
+        run: node ci/runner.cjs prepare
+      - name: Restore verified source archives
+        id: dl
+        if: env.USE_CACHE == 'true'
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: tmp/verified-dl
+          key: zwrt-dl-v3-${{ runner.arch }}-${{ hashFiles('versions.toml', 'configs/*', 'patches/zwrt/*', 'ci/download.patch') }}
+          restore-keys: |
+            zwrt-dl-v3-${{ runner.arch }}-${{ hashFiles('versions.toml', 'configs/*', 'patches/zwrt/*', 'ci/download.patch') }}-
+            zwrt-dl-v3-${{ runner.arch }}-
+      - name: Restore compiler cache
+        id: compiler
+        if: env.USE_CACHE == 'true'
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: tmp/ccache
+          key: zwrt-ccache-v3-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('versions.toml', 'configs/*', 'patches/zwrt/*', 'ci/host.sh') }}
+      - name: Prepare working caches
+        run: |
+          if [[ -d tmp/verified-dl ]]; then mv -T tmp/verified-dl tmp/dl; fi
+          mkdir -p tmp/dl tmp/ccache
+          CCACHE_DIR="$PWD/tmp/ccache" ccache -z
+          node ci/runner.cjs capacity
+      - name: Build and inspect rescue and sysupgrade images
+        id: build
+        env:
+          ZWRT_STAGE_SOURCES: ${{ env.USE_CACHE == 'true' && steps.dl.outputs.cache-primary-key != '' && steps.dl.outputs.cache-hit != 'true' }}
+        run: node ci/runner.cjs build
+      - name: Verify firmware artifacts and core identity
+        id: verify
+        env:
+          FOLDER: ${{ steps.build.outputs.folder }}
+        run: bash ci/build.sh verify full
+      - name: Save verified source archives
+        id: save_dl
+        if: >-
+          steps.source.outcome == 'success' && !cancelled() &&
+          env.USE_CACHE == 'true' && steps.dl.outputs.cache-primary-key != '' &&
+          steps.dl.outputs.cache-hit != 'true' &&
+          ((steps.verify.outcome == 'success' && steps.build.outputs.sources == 'success') ||
+          (steps.build.outcome == 'failure' && steps.build.outputs.sources == 'compile-failed' &&
+          steps.dl.outputs.cache-matched-key != format('{0}-partial', steps.dl.outputs.cache-primary-key)))
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: tmp/verified-dl
+          key: ${{ steps.dl.outputs.cache-primary-key }}${{ steps.build.outputs.sources == 'compile-failed' && '-partial' || '' }}
+      - name: Save compiler cache after verification
+        id: save_compiler
+        if: >-
+          success() && env.USE_CACHE == 'true' && steps.verify.outcome == 'success' &&
+          steps.compiler.outputs.cache-primary-key != '' && steps.compiler.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: tmp/ccache
+          key: ${{ steps.compiler.outputs.cache-primary-key }}
+      - name: Report cache statistics and disk usage
+        if: ${{ !cancelled() && steps.source.outcome == 'success' }}
+        env:
+          DL_KEY: ${{ steps.dl.outputs.cache-matched-key }}
+          CC_KEY: ${{ steps.compiler.outputs.cache-matched-key }}
+          ARCHIVES: ${{ steps.build.outputs.archives }}
+          DL_SAVE: ${{ steps.save_dl.outcome }}
+          CC_SAVE: ${{ steps.save_compiler.outcome }}
+        run: |
+          {
+            echo '### Caches and disk'
+            echo '~~~'
+            echo "Sources restored: ${DL_KEY:-miss}"
+            echo "Compiler restored: ${CC_KEY:-miss}"
+            echo "Verified archives: ${ARCHIVES:-0}"
+            echo "Save steps: sources=$DL_SAVE compiler=$CC_SAVE"
+            [[ -d tmp/ccache ]] && CCACHE_DIR="$PWD/tmp/ccache" CCACHE_MAXSIZE=4GiB ccache -s || echo 'ccache stats unavailable'
+            df -h .
+            echo '~~~'
+          } >> "$GITHUB_STEP_SUMMARY"
+          node ci/runner.cjs report
+      - name: Upload firmware artifacts
+        id: upload
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: firmware-${{ github.run_id }}
+          path: ${{ steps.build.outputs.folder }}/
+          if-no-files-found: error
+          compression-level: 0
   draft:
-    needs: compile
-    if: github.repository == 'trouvai11e/zwrt-sing-box-g7615av5-build' && github.ref == 'refs/heads/main' && needs.compile.outputs.artifact != ''
+    needs: [resolve, core, firmware]
+    if: >-
+      !cancelled() && needs.core.result == 'success' &&
+      (needs.firmware.result == 'success' || (inputs.mode == 'sing-box' && needs.firmware.result == 'skipped'))
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     permissions:
       contents: write
     env:
-      MODE: ${{ inputs.mode }}
-      EXPECTED: ${{ needs.compile.outputs.checksum }}
+      ARTIFACT_ID: ${{ needs.firmware.outputs.artifact || needs.core.outputs.artifact }}
+      EXPECTED: ${{ needs.firmware.outputs.checksum || needs.core.outputs.checksum }}
+      LOCK: ${{ needs.resolve.outputs.lock }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
-          # The release notes compare this commit with the previous published tag.
           fetch-depth: 0
           persist-credentials: false
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
         with:
-          artifact-ids: ${{ needs.compile.outputs.artifact }}
+          artifact-ids: ${{ env.ARTIFACT_ID }}
           merge-multiple: true
           digest-mismatch: error
           path: tmp/release
-      - name: Verify files against producing job
-        run: |
-          printf '%s  tmp/release/SHA256SUMS\n' "$EXPECTED" | sha256sum -c -
-          cargo run --locked --release -- verify "$MODE" tmp/release
-      - name: Create or resume this run's draft
+      - name: Verify the original files
+        run: cargo run --locked --release -- verify "$MODE" tmp/release
+      - name: Create or resume the draft
         env:
           GH_TOKEN: ${{ github.token }}
-        run: bash ci/draft.sh tmp/release
+        run: node ci/release.cjs draft
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: ${{ env.MODE == 'full' && env.SOURCE == 'latest' && 'build-record' || 'manual-record' }}
+          path: tmp/build-record.json
+          if-no-files-found: error
+          overwrite: true
