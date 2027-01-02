@@ -149,6 +149,64 @@ mod tests {
     use super::*;
     use std::fs;
 
+    fn supervisor(dir: &Path, script: &str) -> Result<Command> {
+        use std::os::unix::fs::PermissionsExt;
+        let make = dir.join("make");
+        fs::write(&make, format!("#!/bin/bash\n{script}\n"))?;
+        fs::set_permissions(&make, fs::Permissions::from_mode(0o755))?;
+        let mut cmd = Command::new("bash");
+        cmd.current_dir(dir)
+            .args(["-c", SUPERVISE, "download", "300"])
+            .env("PATH", format!("{}:/usr/bin:/bin", dir.display()));
+        Ok(cmd)
+    }
+
+    #[test]
+    fn killing_supervisor_stops_download_writers() -> Result<()> {
+        for during_cleanup in [false, true] {
+            let dir = tempfile::tempdir()?;
+            let script = "trap 'echo stopping' TERM\n(trap '' TERM; echo ready; sleep 1; touch leaked) & wait; wait";
+            let mut child = supervisor(dir.path(), script)?
+                .stdout(Stdio::piped())
+                .spawn()?;
+            let mut events = BufReader::new(child.stdout.take().unwrap()).lines();
+            assert_eq!(events.next().transpose()?.as_deref(), Some("ready"));
+            if during_cleanup {
+                assert!(
+                    Command::new("kill")
+                        .arg("-TERM")
+                        .arg(child.id().to_string())
+                        .status()?
+                        .success()
+                );
+                assert_eq!(events.next().transpose()?.as_deref(), Some("stopping"));
+            }
+            child.kill()?;
+            child.wait()?;
+            for line in events {
+                line?;
+            }
+            assert!(
+                !dir.path().join("leaked").exists(),
+                "cleanup={during_cleanup}"
+            );
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn make_failures_preserve_exit_codes() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        for code in [2, 124, 125, 126, 127, 130, 137] {
+            let output = supervisor(dir.path(), "exit \"$1\"")?
+                .arg(code.to_string())
+                .output()?;
+            assert_eq!(output.status.code(), Some(code));
+            assert_eq!(output.stderr, b"make\n");
+        }
+        Ok(())
+    }
+
     fn exercise(recipe: &str, limit: Duration) -> Result<(bool, String)> {
         let dir = tempfile::tempdir()?;
         fs::write(
