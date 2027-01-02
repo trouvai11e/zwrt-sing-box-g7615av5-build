@@ -114,15 +114,20 @@ for (const mode of ['full', 'sing-box']) test(mode + ' goes from a verified pack
     });
     const tag = 'g7615av5-' + mode + '-123';
     const release = { id: 42, tag_name: tag, target_commitish: sha, assets, draft: true, prerelease: false };
+    const summaries = {
+        sing_box: { from: null, to: versions.sing_box.commit, details: '- 修复 UDP 转发' },
+    };
+    if (full) summaries.zwrt = { from: null, to: versions.zwrt.commit, details: '- 修复无线唤醒' };
     const env = {
         GITHUB_REPOSITORY: repo, GITHUB_SHA: sha, GITHUB_REF: 'refs/heads/main', GITHUB_STEP_SUMMARY: 'summary',
         GITHUB_RUN_ID: '123', GITHUB_RUN_ATTEMPT: '2', GITHUB_EVENT_NAME: full ? 'schedule' : 'workflow_dispatch',
         SOURCE: source, MODE: mode, EXPECTED: digest(files.SHA256SUMS), LOCK: lock.toString('base64'), ARTIFACT_ID: '998',
+        RELEASE_SUMMARIES: JSON.stringify(summaries),
     };
     let uploads = 0;
     function upload() {
         uploads++;
-        return { id: 42, tag_name: tag, asset_ids: Object.fromEntries(assets.map(a => [a.name, a.id])) };
+        return { id: 42, tag_name: tag, summaries, asset_ids: Object.fromEntries(assets.map(a => [a.name, a.id])) };
     }
     for (const key of ['go', 'zig', 'dashboard', 'sing_box', 'zwrt']) {
         const value = Object.values(versions[key]).at(-1);
@@ -136,6 +141,7 @@ for (const mode of ['full', 'sing-box']) test(mode + ' goes from a verified pack
     fs.copyFileSync('tmp/build-record.json', receipt);
     const record = JSON.parse(fs.readFileSync(receipt));
     assert.deepEqual(record.versions, versions);
+    assert.deepEqual(record.summaries, summaries);
     assert.equal(record.source, source);
     assert.equal(record.commit, sha);
     const run = {
@@ -170,21 +176,31 @@ for (const mode of ['full', 'sing-box']) test(mode + ' goes from a verified pack
             assert.equal(body.body.includes('修复无线唤醒'), full);
             assert.ok(body.body.includes('修复 UDP 转发'));
             assert.doesNotMatch(body.body, /actions\/runs|实机验收|sysupgrade\.bin|SHA256SUMS|Build \d/);
-            assert.ok(fs.readFileSync('summary', 'utf8').includes(body.body));
+            assert.ok(preview.includes(body.body));
             assert.ok(!Object.hasOwn(body, 'assets'));
             return Object.assign(release, body, { published_at: '2027-01-01' });
         default: throw new Error('unexpected path ' + path);
         }
     }
     const input = { ...env, BUILD_ID: '123', GITHUB_RUN_ID: '456', GITHUB_RUN_ATTEMPT: '1',
-        ZWRT_SUMMARY: '修复无线唤醒', SING_BOX_SUMMARY: '修复 UDP 转发',
+        RELEASE_SUMMARIES: undefined, ZWRT_SUMMARY: '', SING_BOX_SUMMARY: '',
         GITHUB_EVENT_NAME: 'workflow_dispatch', ACCEPTED: 'false', PUBLISH: 'false' };
     input.GH_TOKEN = 'fixture';
     input.PIN = JSON.stringify(select(input, api));
     const verify = () => publish(input, api);
+    fs.writeFileSync('summary', '');
+    publish({ ...input, SING_BOX_SUMMARY: '手填代理说明' }, api);
+    const edited = fs.readFileSync('summary', 'utf8');
+    assert.ok(edited.includes('手填代理说明'));
+    assert.equal(edited.includes('修复无线唤醒'), full);
+    assert.ok(!edited.includes('修复 UDP 转发'));
+    fs.writeFileSync('summary', '');
     verify();
     assert.equal(writes, 0);
-    assert.ok(fs.readFileSync('summary', 'utf8').includes('修复 UDP 转发'));
+    const preview = fs.readFileSync('summary', 'utf8');
+    assert.ok(preview.includes('修复 UDP 转发'));
+    assert.equal(preview.includes('修复无线唤醒'), full);
+    assert.ok(!preview.includes('手填代理说明'));
     releases.push({ draft: false, prerelease: false, published_at: '2027-01-01', tag_name: tag.replace('123', '124') });
     assert.throws(verify, /newer release/);
     releases.pop();

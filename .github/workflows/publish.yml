@@ -7,11 +7,11 @@ on:
         type: string
         required: true
       zwrt_summary:
-        description: ZWRT 上游更新摘要（可选，留空自动摘取，仅完整固件）
+        description: ZWRT 上游更新摘要（可选，留空沿用构建摘要，仅完整固件）
         type: string
         required: false
       sing_box_summary:
-        description: sing-box 上游更新摘要（可选，留空自动摘取）
+        description: sing-box 上游更新摘要（可选，留空沿用构建摘要）
         type: string
         required: false
       accepted:

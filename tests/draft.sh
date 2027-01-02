@@ -5,7 +5,7 @@ mkdir -p tmp
 work=$(mktemp -d "$root/tmp/draft.XXXXXXXX")
 trap 'rm -rf -- "$work"' EXIT
 export GITHUB_RUN_ID=123 GITHUB_REPOSITORY=trouvai11e/zwrt-sing-box-g7615av5-build
-unset GH_TOKEN GITHUB_TOKEN PUBLISH ZWRT_SUMMARY SING_BOX_SUMMARY FAIL_COMPARE
+unset GH_TOKEN GITHUB_TOKEN PUBLISH ZWRT_SUMMARY SING_BOX_SUMMARY RELEASE_SUMMARIES FAIL_COMPARE
 git init -q -b main "$work/source"
 cd "$work/source"
 git config user.name Fixture
@@ -35,20 +35,27 @@ shift
 db=${FAKE_DB:-}
 url="repos/$GITHUB_REPOSITORY/releases"
 case "$1" in
+  "repos/$GITHUB_REPOSITORY")
+    jq -n --arg visibility "${VISIBILITY:-public}" '{id:1519429700,owner:{type:"User",id:129175235},visibility:$visibility}' ;;
   repos/fxfall/ZWRT/compare/*)
     [[ $1 =~ /b{40}\.\.\.d{40}$ && $2 == --jq && ${FAIL_COMPARE:-} != zwrt ]]
-    echo '["fix G7615AV5 LED","wireless 1","wireless 2","wireless 3","wireless 4",
-           "wireless 5","wireless 6","wireless 7","wireless 8","fix ZX279133 clock"]' ;;
+    jq -n '["fix G7615AV5 LED","wireless 1","wireless 2","wireless 3","wireless 4",
+            "wireless 5","wireless 6","wireless 7","wireless 8","fix ZX279133 clock"] |
+           to_entries | map({sha:((.key|tostring)*40),message:.value})' ;;
   repos/SagerNet/sing-box/compare/*)
     [[ $1 =~ /a{40}\.\.\.c{40}$ && $2 == --jq ]]
-    printf '%s\n' '["fix: `dns` cache\nignored details"]' ;;
+    jq -n '[{sha:("c"*40),message:"fix: `dns` cache\nignored details"}]' ;;
   repos/fxfall/ZWRT/commits/*)
     [[ $1 =~ /d{40}$ && $2 == --jq ]]
-    echo '["initial firmware support"]' ;;
+    jq -n '[{sha:("d"*40),message:"initial firmware support"}]' ;;
   repos/SagerNet/sing-box/releases/tags/v2.5.17)
     [[ $2 == --jq ]]
     echo '- Official resolver update' ;;
   "$url?per_page=100&page=1")
+    if [[ ${SAME_VERSIONS:-} == true ]]; then
+      echo '[{"tag_name":"g7615av5-full-90","draft":false,"prerelease":false,"published_at":"2026-12-31"}]'
+      exit
+    fi
     jq -n --slurpfile current "$db" '[
       {tag_name:"g7615av5-full-80",draft:false,prerelease:false,published_at:"2026-12-31"},
       {tag_name:"g7615av5-full-81",draft:true,prerelease:false},
@@ -152,6 +159,44 @@ for MODE in sing-box full; do
       jq -nc --arg tag "g7615av5-full-$1" '[{tag_name:$tag,draft:false,prerelease:false,published_at:"2026-12-31"}]' |
         (cd "$dir" && node "$root/ci/release-notes.cjs" "$work/source")
     }
+    mkdir ci
+    cat >ci/copilot-summary.sh <<'MODEL'
+set -eu
+cat >tmp/prompt
+echo '{"type":"assistant.message","data":{"content":"{\"zwrt\":[{\"topic\":\"指示灯\",\"text\":\"新增双色电源灯。\",\"refs\":[\"Z1\"]}],\"sing_box\":[{\"topic\":\"DNS\",\"text\":\"修复缓存。\",\"refs\":[\"S1\"]}]}"}}'
+MODEL
+    printf '%s' "$LOCK" | base64 -d > versions.toml
+    cp "$dir/build-info.json" .
+    if VISIBILITY=private GITHUB_OUTPUT=private node "$root/ci/release.cjs" summarize 2>/dev/null; then exit 1; fi
+    SAME_VERSIONS=true GITHUB_OUTPUT=same node "$root/ci/release.cjs" summarize
+    [[ $(cat same) == 'summaries={}' && ! -e tmp/prompt ]]
+    GITHUB_OUTPUT=combined node "$root/ci/release.cjs" summarize
+    grep -q 'fix G7615AV5 LED' tmp/prompt
+    grep -q 'dns' tmp/prompt
+    RELEASE_SUMMARIES="$(cut -d= -f2- combined)" draft
+    jq -e '.summaries | (.zwrt.from==("b"*40) and .zwrt.to==("d"*40)) and
+      (.sing_box.from==("a"*40) and .sing_box.to==("c"*40))' "$work/result" >/dev/null
+    jq -e '.body | contains("新增双色电源灯") and contains("修复缓存") and
+      contains("[Z1](https://github.com/fxfall/ZWRT/commit/") and
+      contains("[S1](https://github.com/SagerNet/sing-box/commit/")' "$FAKE_DB" >/dev/null
+    cached=$(jq -nc '{
+      zwrt:{from:("b"*40),to:("d"*40),details:"- 改进指示灯"},
+      sing_box:{from:("a"*40),to:("c"*40),details:"- 修复 DNS 缓存"}}')
+    RELEASE_SUMMARIES="$cached" GITHUB_RUN_ATTEMPT=4 draft
+    jq -e --argjson cached "$cached" '.summaries==$cached' "$work/result" >/dev/null
+    jq -e '.body | contains("改进指示灯") and contains("修复 DNS 缓存") and
+      (test("wireless|`fix:")|not)' "$FAKE_DB" >/dev/null
+    RELEASE_SUMMARIES="$cached" ZWRT_SUMMARY="手填无线说明" notes 80 |
+      jq -e '.notes | contains("手填无线说明") and contains("修复 DNS 缓存") and
+        (contains("改进指示灯")|not)' >/dev/null
+    RELEASE_SUMMARIES="$(jq -c '.zwrt.from=("e"*40)' <<<"$cached")" notes 80 |
+      jq -e '.notes | contains("fix G7615AV5 LED") and contains("修复 DNS 缓存") and
+        (contains("改进指示灯")|not)' >/dev/null
+    RELEASE_SUMMARIES="$(jq -c '.sing_box.to=("f"*40)' <<<"$cached")" notes 80 |
+      jq -e '.notes | contains("改进指示灯") and contains("dns") and
+        (contains("修复 DNS 缓存")|not)' >/dev/null
+    RELEASE_SUMMARIES='{' notes 80 |
+      jq -e '.notes | contains("fix G7615AV5 LED") and contains("dns")' >/dev/null
     ZWRT_SUMMARY="无线兼容性更新" SING_BOX_SUMMARY="解析器更新" notes 80 |
       jq -e --arg zwrt "$zwrt" --arg core "$core" '.notes |
         (test("wireless|fix G7615AV5|dns")|not) and (split("## sing-box") |
@@ -159,7 +204,9 @@ for MODE in sing-box full; do
           (.[1]|contains($core) and contains("解析器更新")))' >/dev/null
     FAIL_COMPARE=zwrt PUBLISH=false notes 80 |
       jq -e --arg zwrt "$zwrt" '.notes | contains($zwrt) and (contains("fix G7615AV5")|not) and contains("dns")' >/dev/null
-    notes 90 | jq -e '.notes | ([scan("版本未变")]|length==2) and (contains("/compare/")|not)' >/dev/null
+    RELEASE_SUMMARIES="$cached" SING_BOX_SUMMARY="手填说明" notes 90 |
+      jq -e '.notes | ([scan("版本未变")]|length==2) and
+        (test("/compare/|改进指示灯|修复 DNS 缓存|手填说明")|not)' >/dev/null
     notes 95 | jq -e '.previousVersions==null and (.notes|contains("malformed")|not)' >/dev/null
     if PUBLISH=true notes 95 2>/dev/null; then exit 1; fi
     (cd "$dir" && node "$root/ci/release-notes.cjs" "$work/source" <<<'[]') |

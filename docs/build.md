@@ -87,9 +87,21 @@ bash ci/validate.sh
 
 [发布说明脚本](../ci/release-notes.cjs)按原 Build 的 Run ID 查找上一个同类正式版。完整固件只写 ZWRT 和 sing-box 的变化，独立程序只写 sing-box。首版引用 ZWRT 基线提交或 sing-box 官方发布说明。后续版本按实际提交对比，版本未变时只标明当前版本。
 
-每个有变化的组件从 [GitHub 比较接口](https://docs.github.com/en/rest/commits/commits#compare-two-commits)单次返回的最多 250 条提交中选取最多 8 条非合并提交标题，保留上游原文和完整比较链接。ZWRT 优先展示 G7615AV5、ZX279133 和相关驱动。读取标题失败时仍保留上游链接。上一版已列出构建清单但无法核验时，发布流程会停止。
+### 自动生成中文摘要
 
-在 [Publish](../.github/workflows/publish.yml) 中可分别填写 `zwrt_summary` 和 `sing_box_summary`，用中文摘要替代对应组件的自动摘录。留空则自动生成。先只核验，在运行摘要里预览标题和正文。正式发布时需再次填写要使用的摘要。直接编辑草稿正文的内容会在续传或发布时被覆盖。
+构建产物通过检查后，[Build](../.github/workflows/build.yml) 的 `summaries` 作业读取上次同类正式发布的构建清单。完整固件将有变化的 ZWRT 和 sing-box 合并到一次 Copilot 请求中，独立程序仅处理 sing-box。组件未变时跳过该组件，均未变时不下载 CLI 或调用模型。
+
+[摘要脚本](../ci/copilot-summary.cjs)从 [GitHub 比较接口](https://docs.github.com/en/rest/commits/commits#compare-two-commits)单次返回的最多 250 条提交中排除合并提交，优先选择 G7615AV5、ZX279133 和相关驱动，过滤明显属于其他机型的标题。每个组件最多选取 120 条记录，生成最多 8 条中文要点。脚本检查引用编号、部分数字和机型限制，并用对应的上游提交或官方发布页生成链接。发布前请在核验预览中对照来源，特别注意适用机型、数据方向和生效条件。
+
+额度耗尽、下载或生成失败、组件没有合格的摘要时，草稿保留相应上游的原始提交标题或官方说明。读取失败时只保留版本和来源链接。草稿将实际采用的内容和对比起止提交保存到 `build-record.json`，不增加 Release 附件。[Publish](../.github/workflows/publish.yml) 核验和正式发布都不再调用模型。若上一正式版改变导致对比范围不匹配，受影响的组件改用新范围的原始记录。上一版列出了构建清单却无法核验时仍停止发布。
+
+通常将 `zwrt_summary` 和 `sing_box_summary` 留空即可沿用构建摘要。如需修订，可分别填写有变化的组件。核验时填写的修订不会保存，正式发布时需再次填写。直接编辑草稿正文的内容会在续传或发布时被覆盖。
+
+### 仅使用 Copilot 免费额度
+
+摘要任务限定在本个人公开仓库的 `main`。它通过 [Actions 内置令牌](https://docs.github.com/en/copilot/concepts/agent-capabilities/agent-powered-workflows-and-operations/copilot-cli-in-github-actions)使用仓库所有者的 Copilot Free 额度，只授予读取仓库和请求 Copilot 的权限。CLI 使用自动选模，不配置付费备用服务。用量可在该作业的运行摘要中查看。
+
+**费用限制由 GitHub 账号执行。** 保持 [AI usage](https://github.com/settings/billing/ai_usage) 的 Additional usage 关闭，并在 [Budgets and alerts](https://github.com/settings/billing/budgets) 保持 All AI Credit SKUs 为 0 美元且超额停止。内置令牌无法核实个人计费设置，CLI 的单次软限制也不能拦截付费。变更套餐或开启额外付费前，先将仓库 Actions 变量 `DISABLE_COPILOT_SUMMARIES` 设为 `true`，等已启动的摘要作业结束。关闭后仍可生成原文草稿、核验和发布。
 
 ## 下载、编译和缓存
 

@@ -262,8 +262,32 @@ jobs:
           path: ${{ steps.build.outputs.folder }}/
           if-no-files-found: error
           compression-level: 0
-  draft:
+  summaries:
     needs: [resolve, core, firmware]
+    if: >-
+      github.repository == 'trouvai11e/zwrt-sing-box-g7615av5-build' && github.ref == 'refs/heads/main' &&
+      github.repository_owner_id == '129175235' && github.repository_id == '1519429700' &&
+      vars.DISABLE_COPILOT_SUMMARIES != 'true' &&
+      !cancelled() && needs.core.result == 'success' &&
+      (needs.firmware.result == 'success' || (inputs.mode == 'sing-box' && needs.firmware.result == 'skipped'))
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    continue-on-error: true
+    permissions:
+      contents: read
+      copilot-requests: write
+    outputs:
+      summaries: ${{ steps.notes.outputs.summaries }}
+    steps:
+      - *checkout
+      - *lock
+      - name: Summarize changed upstream components in one request
+        id: notes
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: node ci/release.cjs summarize
+  draft:
+    needs: [resolve, core, firmware, summaries]
     if: >-
       !cancelled() && needs.core.result == 'success' &&
       (needs.firmware.result == 'success' || (inputs.mode == 'sing-box' && needs.firmware.result == 'skipped'))
@@ -291,6 +315,7 @@ jobs:
       - name: Create or resume the draft
         env:
           GH_TOKEN: ${{ github.token }}
+          RELEASE_SUMMARIES: ${{ needs.summaries.outputs.summaries }}
         run: node ci/release.cjs draft
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
