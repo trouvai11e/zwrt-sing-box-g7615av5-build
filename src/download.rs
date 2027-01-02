@@ -45,7 +45,8 @@ fn attempts(tree: &Path, jobs: usize, limit: Duration, retries: &mut usize) -> R
             .env("GIT_TERMINAL_PROMPT", "0")
             .env("LC_ALL", "C")
             .stdin(Stdio::null())
-            .stdout(Stdio::piped());
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
         if attempt == 2 {
             command.arg("V=s");
         }
@@ -124,17 +125,17 @@ fn attempts(tree: &Path, jobs: usize, limit: Duration, retries: &mut usize) -> R
                 eprintln!("download timeout: active {name}");
             }
         }
-        let status = child.wait()?;
+        let output = child.wait_with_output()?;
+        let status = output.status;
         if status.success() {
             return Ok(());
         }
-        let timed_out = status.code() == Some(124);
-        let retry = timed_out || (status.code() == Some(1) && transient);
-        let reason = match status.code() {
-            Some(124) => "timeout",
-            Some(125) => "cannot confirm process group cleanup",
-            Some(130) => "cancelled or terminated",
-            _ => "make failed",
+        let (reason, retry) = match (output.stderr.as_slice(), status.code()) {
+            (b"make\n", Some(code)) => ("make failed", code < 124 && transient),
+            (_, Some(124)) => ("timeout", true),
+            (_, Some(125)) => ("cannot confirm process group cleanup", false),
+            (_, Some(130)) => ("cancelled or terminated", false),
+            _ => ("supervisor failed", false),
         };
         if attempt == 2 || permanent || !retry {
             bail!("download attempt {attempt}: {reason} ({status})");

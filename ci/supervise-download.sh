@@ -1,12 +1,11 @@
 #!/usr/bin/env bash
-exec 2>&1
+exec 3>&2 2>&1
 set -m
 owner=$PPID
 limit=$1
 shift
 cleanup() {
     trap '' INT TERM HUP
-    [[ -n ${job:-} ]] || return 0
     kill -TERM -- "-$job" 2>/dev/null || :
     for _ in 1 2 3 4 5; do
         kill -0 -- "-$job" 2>/dev/null || break
@@ -20,9 +19,19 @@ cleanup() {
     done
     exit 125
 }
-trap 'cleanup; exit 130' INT TERM HUP
-make "$@" download &
+cancelled=0
+trap 'cancelled=1' INT TERM HUP
+setpriv --pdeathsig USR1 bash -s -- "$$" "$@" 3>&- <<'GROUP' &
+    trap 'kill -KILL -- -$$' USR1
+    trap 'sleep 0.5 & wait "$!"; kill -KILL -- -$$' TERM
+    [[ $PPID == "$1" ]] || exit 130
+    shift
+    make "$@" download &
+    wait "$!"
+GROUP
 job=$!
+trap 'cleanup; exit 130' INT TERM HUP
+if (( cancelled )); then cleanup; exit 130; fi
 # Linux reports monotonic uptime in seconds with two fractional digits.
 read -r start _ < /proc/uptime || { cleanup; exit 125; }
 while kill -0 "$job" 2>/dev/null; do
@@ -43,5 +52,5 @@ done
 wait "$job"
 rc=$?
 if kill -0 -- "-$job" 2>/dev/null; then cleanup; exit 125; fi
-if (( rc > 0 && rc < 124 )); then exit 1; fi
-if (( rc != 0 )); then exit 130; fi
+if (( rc != 0 )); then echo make >&3; fi
+exit "$rc"
