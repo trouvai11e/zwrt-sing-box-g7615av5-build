@@ -46,19 +46,37 @@ check_asset() {
     '[.assets[]|select(.name==$name and .digest==$hash and .size==$size and .state=="uploaded")]|length==1' >/dev/null
 }
 for name in "${files[@]}"; do
-  saved=$(state)
-  if jq -e --arg name "$name" 'any(.assets[]; .name==$name)' <<<"$saved" >/dev/null; then
-    check_asset "$name" <<<"$saved"
-  else
-    gh api --method POST -H 'Content-Type: application/octet-stream' --input "$name" \
-      "https://uploads.github.com/$base/$id/assets?name=$name" --silent
-  fi
+  for attempt in 1 2 3; do
+    saved=$(state)
+    asset=$(jq -er --arg name "$name" '[.assets[]|select(.name==$name)] |
+      if length==0 then "missing"
+      elif length>1 then error("duplicate asset")
+      elif .[0].state=="starter" then .[0].id
+      else "verify" end' <<<"$saved")
+    if [[ $asset == verify ]]; then
+      check_asset "$name" <<<"$saved"
+      break
+    elif [[ $asset != missing ]]; then
+      [[ $asset =~ ^[1-9][0-9]*$ ]]
+      gh api "$base/assets/$asset" --method DELETE --silent
+    fi
+    if timeout -k 10s 10m gh api --method POST -H 'Content-Type: application/octet-stream' --input "$name" \
+      "https://uploads.github.com/$base/$id/assets?name=$name" --silent; then
+      break
+    fi
+    if (( attempt == 3 )); then
+      saved=$(state)
+      check_asset "$name" <<<"$saved"
+    else
+      sleep "$attempt"
+    fi
+  done
 done
 saved=$(state)
 [[ $(jq '.assets|length' <<<"$saved") -eq "${#files[@]}" ]]
 for name in "${files[@]}"; do check_asset "$name" <<<"$saved"; done
 # Keep the run identity explicit when replacing the pending draft notes.
-gh api "$base/$id" --method PATCH -f body="$notes" -f tag_name="$tag" \
+gh api "$base/$id" --method PATCH -f body="$notes" -f name="$title" -f tag_name="$tag" \
   -f target_commitish="$GITHUB_SHA" -F draft=true --silent
 if [[ -n ${CANDIDATE_PR:-} ]]; then
   state | jq -ce '{id,html_url,tag_name,asset_ids:(.assets | map({key:.name,value:.id}) | from_entries)}'

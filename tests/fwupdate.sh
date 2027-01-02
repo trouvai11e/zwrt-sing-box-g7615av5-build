@@ -1,6 +1,11 @@
 #!/usr/bin/env bash
 # Exercise the packaged ARM64 checker with synthetic GitHub data and no flashing.
 set -euo pipefail
+cli_only=false
+if [[ ${1:-} == --cli-only ]]; then
+    cli_only=true
+    shift
+fi
 root=$(realpath "$1")
 fw=${2:-$root/usr/sbin/fwupdate}
 work=$(mktemp -d "$PWD/tmp/fwupdate.XXXXXXXX")
@@ -16,6 +21,8 @@ set -eu
 while [ "$1" != -o ]; do shift; done
 case "$3" in
     'https://api.github.com/repos/trouvai11e/zwrt-sing-box-g7615av5-build/releases?per_page=100')
+        trap 'touch "$work/terminated"; exit 143' TERM
+        if [ -f "$work/slow" ]; then touch "$work/started"; fi
         while [ -f "$work/slow" ]; do sleep 0.1; done
         cp "$work/releases" "$2" ;;
     https://github.com/trouvai11e/zwrt-sing-box-g7615av5-build/releases/download/g7615av5-full-10[01]/sysupgrade.bin)
@@ -47,7 +54,12 @@ cat >"$work/jsonfilter" <<'MOCK'
 #!/bin/sh
 exec jq -r "${2#@}"
 MOCK
-chmod +x "$work/curl" "$work/sysupgrade" "$FWUPDATE" "$work/jsonfilter"
+cat >"$work/kill" <<'MOCK'
+#!/bin/sh
+[ "$1" != -- ] || exit 1
+exec qemu-aarch64 -L "$root" "$root/bin/kill" "$@"
+MOCK
+chmod +x "$work/kill" "$work/curl" "$work/sysupgrade" "$FWUPDATE" "$work/jsonfilter"
 sed -e "s|/tmp/fwupdate|$work/state|g" -e "s|/tmp/sysinfo/board_name|$work/board|g" \
     -e "s|/usr/share/g7615av5/build-tag|$work/tag|g" -e "s|/sbin/sysupgrade|$work/sysupgrade|g" \
     -e "s|'curl'|'$work/curl'|g" "$fw" >"$work/check.uc"
@@ -57,6 +69,14 @@ rpc() {
         PATH="$work:$PATH" sh "$root/usr/libexec/rpcd/luci.fwupdate" call "$1"
 }
 reject() { if run "$@" >"$work/rejected" 2>&1; then echo "unexpected success $*"; exit 1; fi; }
+wait_marker() {
+    for _ in {1..50}; do
+        [ -e "$work/$1" ] && return 0
+        sleep 0.1
+    done
+    echo "timed out waiting for $1" >&2
+    return 1
+}
 wait_download() {
     for _ in {1..50}; do
         if rpc status '' | jq -e --arg state "$1" --arg tag "$2" '
@@ -68,6 +88,29 @@ wait_download() {
     done
     echo "download did not reach $1 for $2" >&2
     return 1
+}
+check_cli_release_policy() {
+    cp "$work/valid" "$work/releases"
+    run check >/dev/null
+    run download "$first"
+    run verify "$first"
+    printf altered >"$work/state/firmware.bin"
+    reject verify "$first"
+    cp "$work/image" "$work/state/firmware.bin"
+    cp "$work/invalid" "$work/releases"
+    reject verify "$first"
+    reject download "$first"
+    cp "$work/valid" "$work/releases"
+    echo g7615av5-full-100 >"$work/tag"
+    run check | jq -e '.update=="current"' >/dev/null
+    reject download "$first"
+    echo g7615av5-full-101 >"$work/tag"
+    run check | jq -e '.update=="newer"' >/dev/null
+    reject download "$first"
+    echo zte,g7615av5-nowifi >"$work/board"
+    reject check
+    jq -e '.release==null and .error!=null' "$work/rejected" >/dev/null
+    echo 'PASS CLI release channel, board, version, asset, digest and withdrawal'
 }
 jq -n --arg sha "sha256:$sha" --arg repo "$repo" '
   def release($id):
@@ -91,11 +134,19 @@ jq --arg sha "sha256:$sha" --arg repo "$repo" '
 cp "$work/valid" "$work/releases"
 run check | jq -e '.update=="available" and .release.tag=="g7615av5-full-100"' >/dev/null
 
+if "$cli_only"; then
+    check_cli_release_policy
+    exit 0
+fi
+
 run status | jq -e '.download.state=="none"' >/dev/null
 touch "$work/slow"
 trap 'if [ -f "$work/slow" ]; then mv "$work/slow" "$work/slow.done"; fi' EXIT
 rpc download "$first" | jq -e '.download.state=="checking"' >/dev/null
+wait_marker started
 rpc cancel '' | jq -e '.result==0' >/dev/null
+wait_marker terminated
+echo 'PASS cancel terminates curl'
 run status | jq -e '.download.state=="none"' >/dev/null
 reject download
 run status | jq -e '.download.state=="failed"' >/dev/null
@@ -152,11 +203,7 @@ touch "$work/slow"
 rpc download "$second" | jq -e '.download.state=="checking"' >/dev/null
 rpc cancel '' >"$work/cancel-result" &
 cancel_pid=$!
-for _ in {1..50}; do
-    [ -e "$work/cancelling" ] && break
-    sleep 0.1
-done
-test -e "$work/cancelling"
+wait_marker cancelling
 mv "$work/slow" "$work/slow.done"
 wait_download ready g7615av5-full-101
 rpc upgrade "$second" | jq -e '.result==0' >/dev/null
@@ -170,24 +217,4 @@ wait_download installed g7615av5-full-101
 cmp "$work/image" "$work/installed"
 echo 'PASS confirmed upgrade survives stale download, cancellation and duplicate upgrade'
 
-cp "$work/valid" "$work/releases"
-run check >/dev/null
-run download "$first"
-run verify "$first"
-printf altered >"$work/state/firmware.bin"
-reject verify "$first"
-cp "$work/image" "$work/state/firmware.bin"
-cp "$work/invalid" "$work/releases"
-reject verify "$first"
-reject download "$first"
-cp "$work/valid" "$work/releases"
-echo g7615av5-full-100 >"$work/tag"
-run check | jq -e '.update=="current"' >/dev/null
-reject download "$first"
-echo g7615av5-full-101 >"$work/tag"
-run check | jq -e '.update=="newer"' >/dev/null
-reject download "$first"
-echo zte,g7615av5-nowifi >"$work/board"
-reject check
-jq -e '.release==null and .error!=null' "$work/rejected" >/dev/null
-echo 'PASS release channel, board, version, asset, digest, withdrawal and sysupgrade preflight'
+check_cli_release_policy

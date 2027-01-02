@@ -35,12 +35,20 @@ function changes() {
         if (/^[1-9]\d{0,14}$/.test(id) && +id < +run && +id > previous) previous = +id;
     }
     const tag = prefix + previous;
-    const range = previous ? `refs/tags/${tag}..${sha}` : sha;
-    const history = execFileSync('git', [
-        'log', '--first-parent', '--no-show-signature', '-13', '--format=%H %s', range, '--'
-    ], { cwd: process.argv[2], encoding: 'utf8' }).trimEnd();
+    const git = (...args) => execFileSync('git', args, { cwd: process.argv[2], encoding: 'utf8' }).trimEnd();
+    const ref = 'refs/tags/' + tag;
+    let promotedMerge;
+    if (previous) {
+        const [target, tree] = git('rev-parse', ref + '^{commit}', ref + '^{tree}').split('\n');
+        const merges = git('log', '--first-parent', '--merges', '--no-show-signature', '--format=%H %P %T',
+            ref + '..' + sha, '--');
+        const [merge, , head, mergedTree] = merges.split('\n').at(-1).split(' ');
+        if (head === target && mergedTree === tree) promotedMerge = merge;
+    }
+    const range = previous ? `${promotedMerge ?? ref}..${sha}` : sha;
+    const history = git('log', '--first-parent', '--no-show-signature', '-13', '--format=%H %s', range, '--');
     const link = previous
-        ? `[与上一同类正式版 ${tag} 比较](${url}/compare/${tag}...${sha})`
+        ? `[与上一同类正式版 ${tag} 比较](${url}/compare/${promotedMerge ?? tag}...${sha})`
         : `首次发布此类构建。[查看提交历史](${url}/commits/${sha})`;
     if (!history) return link + '\n\n相较上一同类正式版没有新增提交。';
     const entries = history.split('\n');
@@ -72,7 +80,7 @@ if (full) {
         '- 先核对机型、备份配置并校验 SHA256SUMS。正式升级使用 `sysupgrade.bin`，从旧项目首次迁移请取消「保留配置」。`initramfs.itb` 仅供临时救援。',
         '- 全新安装后主机名为 `Trouvai11e`。LAN1 为 DHCP WAN，电脑直连 LAN2–4，访问 `http://192.168.10.1`，首次登录后立即设置 root 密码。',
         '- `ZWRT-2.4G` 和 `ZWRT-5G` 默认关闭。先设置无线密码，再手动启用。Prism 默认关闭，原生服务需要有效的个人配置。',
-        `- NNP 驱动的 DIRECT_BATCH 仅记录提交量，尚未确认硬件流表安装。微码受[单独的非商业分发条款](https://github.com/fxfall/ZWRT/blob/${zwrt.commit}/package/firmware/zte/LICENSE.nnp-firmware)约束。`
+        `- NNP 驱动通过 DIRECT_BATCH 更新 direct_ht。接收路径命中时仅增加计数，硬件转发仍需实机验证。微码受[单独的非商业分发条款](https://github.com/fxfall/ZWRT/blob/${zwrt.commit}/package/firmware/zte/LICENSE.nnp-firmware)约束。`
     );
 } else {
     lines.push('', '校验 SHA256SUMS 后解压 `sing-box-linux-arm64-zxsec.gz`。本包仅含 ARM64 内核及构建与校验信息，不能作为固件刷写。');

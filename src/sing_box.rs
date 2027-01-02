@@ -57,7 +57,7 @@ pub(crate) fn prepare(
         );
     }
     v.sing_box.check_tag()?;
-    let path = build::setup_tools(v, tmp)?;
+    let path = build::setup_tools(&v.go, from.is_none().then_some(&v.zig), tmp)?;
     let go = || {
         let mut cmd = Command::new("go");
         cmd.env("PATH", &path)
@@ -67,16 +67,20 @@ pub(crate) fn prepare(
             .env("GOFLAGS", "");
         cmd
     };
-    let mut zig = Command::new("zig");
-    zig.env("PATH", &path);
     ensure!(
-        output(go().arg("version"), "go version")?.contains(&format!("go{} ", v.go.version))
-            && output(zig.arg("version"), "zig version")? == v.zig.version,
-        "toolchain version mismatch"
+        output(go().arg("version"), "go version")?.contains(&format!("go{} ", v.go.version)),
+        "Go version mismatch"
     );
     let tags = include_str!("../configs/tags").trim();
     let elf = tmp.join("unpacked");
     if from.is_none() {
+        ensure!(
+            output(
+                Command::new("zig").env("PATH", &path).arg("version"),
+                "zig version"
+            )? == v.zig.version,
+            "Zig version mismatch"
+        );
         get(&v.sing_box.source, &src, Some("patches/sing-box"))?;
         ensure!(
             format!(
@@ -183,7 +187,8 @@ pub(crate) fn prepare(
     execute(
         Command::new("timeout")
             .args(["90", "sh", "tests/smoke-zxsec.sh"])
-            .arg(&bin),
+            .arg(&bin)
+            .arg(&version),
         "ARM64 smoke tests",
     )?;
     execute(

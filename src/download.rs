@@ -45,7 +45,8 @@ fn attempts(tree: &Path, jobs: usize, limit: Duration, retries: &mut usize) -> R
             .env("GIT_TERMINAL_PROMPT", "0")
             .env("LC_ALL", "C")
             .stdin(Stdio::null())
-            .stdout(Stdio::piped());
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
         if attempt == 2 {
             command.arg("V=s");
         }
@@ -124,17 +125,17 @@ fn attempts(tree: &Path, jobs: usize, limit: Duration, retries: &mut usize) -> R
                 eprintln!("download timeout: active {name}");
             }
         }
-        let status = child.wait()?;
+        let output = child.wait_with_output()?;
+        let status = output.status;
         if status.success() {
             return Ok(());
         }
-        let timed_out = status.code() == Some(124);
-        let retry = timed_out || (status.code() == Some(1) && transient);
-        let reason = match status.code() {
-            Some(124) => "timeout",
-            Some(125) => "cannot confirm process group cleanup",
-            Some(130) => "cancelled or terminated",
-            _ => "make failed",
+        let (reason, retry) = match (output.stderr.as_slice(), status.code()) {
+            (b"make\n", Some(code)) => ("make failed", code < 124 && transient),
+            (_, Some(124)) => ("timeout", true),
+            (_, Some(125)) => ("cannot confirm process group cleanup", false),
+            (_, Some(130)) => ("cancelled or terminated", false),
+            _ => ("supervisor failed", false),
         };
         if attempt == 2 || permanent || !retry {
             bail!("download attempt {attempt}: {reason} ({status})");
@@ -148,6 +149,185 @@ fn attempts(tree: &Path, jobs: usize, limit: Duration, retries: &mut usize) -> R
 mod tests {
     use super::*;
     use std::fs;
+    use std::os::unix::fs::PermissionsExt;
+
+    fn supervisor(dir: &Path, script: &str) -> Result<Command> {
+        let make = dir.join("make");
+        fs::write(&make, format!("#!/bin/bash\n{script}\n"))?;
+        fs::set_permissions(&make, fs::Permissions::from_mode(0o755))?;
+        let mut cmd = Command::new("bash");
+        cmd.current_dir(dir)
+            .args(["-c", SUPERVISE, "download", "300"])
+            .env("PATH", format!("{}:/usr/bin:/bin", dir.display()));
+        Ok(cmd)
+    }
+
+    #[test]
+    fn killing_supervisor_stops_download_writers() -> Result<()> {
+        for during_cleanup in [false, true] {
+            let dir = tempfile::tempdir()?;
+            let script = "trap 'echo stopping' TERM\n(trap '' TERM; echo ready; sleep 1; touch leaked) & wait; wait";
+            let mut child = supervisor(dir.path(), script)?
+                .stdout(Stdio::piped())
+                .spawn()?;
+            let mut events = BufReader::new(child.stdout.take().unwrap()).lines();
+            assert_eq!(events.next().transpose()?.as_deref(), Some("ready"));
+            if during_cleanup {
+                assert!(
+                    Command::new("kill")
+                        .arg("-TERM")
+                        .arg(child.id().to_string())
+                        .status()?
+                        .success()
+                );
+                assert_eq!(events.next().transpose()?.as_deref(), Some("stopping"));
+            }
+            child.kill()?;
+            child.wait()?;
+            for line in events {
+                line?;
+            }
+            assert!(
+                !dir.path().join("leaked").exists(),
+                "cleanup={during_cleanup}"
+            );
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn killing_supervisor_after_make_exits_stops_download_writers() -> Result<()> {
+        use std::{path::PathBuf, thread::sleep, time::Instant};
+
+        let dir = tempfile::tempdir()?;
+        let script = r#"
+            printf '%s\n' "$$" > make.pid
+            printf '%s\n' "$PPID" > guard.pid
+            (echo ready; for _ in {1..100}; do
+                if [[ -e release-writer ]]; then sleep 0.2; touch leaked; exit; fi
+                sleep 0.05
+            done) &
+            for _ in {1..100}; do
+                [[ ! -e exit-make ]] || exit 0
+                sleep 0.05
+            done
+            exit 1
+        "#;
+        let mut child = supervisor(dir.path(), script)?
+            .stdout(Stdio::piped())
+            .spawn()?;
+        let mut events = BufReader::new(child.stdout.take().unwrap()).lines();
+        assert_eq!(events.next().transpose()?.as_deref(), Some("ready"));
+        assert!(
+            Command::new("kill")
+                .args(["-STOP", &child.id().to_string()])
+                .status()?
+                .success()
+        );
+        let pid = |name| -> Result<PathBuf> {
+            let id = fs::read_to_string(dir.path().join(name))?;
+            Ok(Path::new("/proc").join(id.trim()))
+        };
+        let make = pid("make.pid")?;
+        let guard = pid("guard.pid")?;
+        fs::write(dir.path().join("exit-make"), [])?;
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while (make.exists() || guard.exists()) && Instant::now() < deadline {
+            sleep(Duration::from_millis(10));
+        }
+        let make_exited = !make.exists();
+        child.kill()?;
+        child.wait()?;
+        fs::write(dir.path().join("release-writer"), [])?;
+        for line in events {
+            line?;
+        }
+        assert!(
+            make_exited,
+            "make was still running when the supervisor was killed"
+        );
+        assert!(
+            !dir.path().join("leaked").exists(),
+            "a descendant wrote after make and its supervisor exited"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn killing_supervisor_during_process_scan_stops_download_writers() -> Result<()> {
+        use std::{thread::sleep, time::Instant};
+
+        let dir = tempfile::tempdir()?;
+        let scanner = dir.path().join("ps");
+        fs::write(
+            &scanner,
+            r#"#!/bin/bash
+if [[ $* == '-eo pid=,pgid=,stat=' ]]; then
+    touch scan-started
+    for _ in {1..100}; do
+        [[ ! -e release-scan ]] || break
+        sleep 0.03
+    done
+fi
+exec /usr/bin/ps "$@"
+"#,
+        )?;
+        fs::set_permissions(&scanner, fs::Permissions::from_mode(0o755))?;
+        let script = r#"
+            (for _ in {1..100}; do
+                if [[ -e release-writer ]]; then
+                    sleep 0.2
+                    touch leaked release-scan
+                    exit
+                fi
+                sleep 0.03
+            done) &
+            exit 0
+        "#;
+        let mut child = supervisor(dir.path(), script)?
+            .stdout(Stdio::piped())
+            .spawn()?;
+        let events = BufReader::new(child.stdout.take().unwrap()).lines();
+        let scan = dir.path().join("scan-started");
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while !scan.exists() && Instant::now() < deadline {
+            sleep(Duration::from_millis(10));
+        }
+        child.kill()?;
+        child.wait()?;
+        fs::write(dir.path().join("release-writer"), [])?;
+        for line in events {
+            line?;
+        }
+        assert!(scan.exists(), "process scan did not start");
+        assert!(
+            !dir.path().join("leaked").exists(),
+            "a descendant wrote while the process scan blocked cleanup"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn make_failures_preserve_exit_codes() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        for code in [2, 124, 125, 126, 127, 130, 137] {
+            let output = supervisor(dir.path(), "exit \"$1\"")?
+                .arg(code.to_string())
+                .output()?;
+            assert_eq!(output.status.code(), Some(code));
+            assert_eq!(output.stderr, b"make\n");
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn make_exiting_with_live_descendants_is_a_cleanup_failure() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let output = supervisor(dir.path(), "sleep 10 & exit 0")?.output()?;
+        assert_eq!(output.status.code(), Some(125));
+        assert!(output.stderr.is_empty());
+        Ok(())
+    }
 
     fn exercise(recipe: &str, limit: Duration) -> Result<(bool, String)> {
         let dir = tempfile::tempdir()?;
@@ -206,9 +386,13 @@ mod tests {
 
     #[test]
     fn timeout_stops_descendant_before_retry() -> Result<()> {
-        let task = "if test '$(V)' = s; then sleep 0.3; test ! -e leaked; else (sleep 0.45; touch leaked) & wait; fi";
+        let task = concat!(
+            "if test '$(V)' = s; then ",
+            r#"test -s writer.pid && ! kill -0 "$$(cat writer.pid)" 2>/dev/null; "#,
+            "else sleep 30 & echo $$! > writer.pid; wait; fi",
+        );
         assert_eq!(
-            exercise(task, Duration::from_millis(400))?,
+            exercise(task, Duration::from_secs(1))?,
             (true, "attempt-\nattempt-s\n".into())
         );
         Ok(())

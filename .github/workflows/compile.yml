@@ -26,7 +26,9 @@ env:
 jobs:
   core:
     runs-on: ubuntu-24.04
+    timeout-minutes: 120
     if: >-
+      github.repository == 'trouvai11e/zwrt-sing-box-g7615av5-build' &&
       github.ref == 'refs/heads/main' && github.event_name == 'workflow_dispatch' &&
       (inputs.mode == 'full' || inputs.mode == 'sing-box') &&
       ((inputs.candidate && github.run_attempt == 1) || (!inputs.candidate && inputs.source == github.sha))
@@ -38,6 +40,9 @@ jobs:
         with:
           ref: ${{ inputs.source }}
           persist-credentials: false
+      - name: Check the exact source commit
+        id: source
+        run: test "$(git rev-parse HEAD)" = "$SOURCE_SHA"
       - name: Prepare build host
         run: bash ci/host.sh core
       - name: Check build tooling and approved cases
@@ -72,6 +77,9 @@ jobs:
         with:
           ref: ${{ inputs.source }}
           persist-credentials: false
+      - name: Check the exact source commit
+        id: source
+        run: test "$(git rev-parse HEAD)" = "$SOURCE_SHA"
       - name: Prepare build host and check resources
         run: |
           node ci/runner.cjs sample "Runner"
@@ -82,6 +90,7 @@ jobs:
         with:
           artifact-ids: ${{ needs.core.outputs.artifact }}
           merge-multiple: true
+          digest-mismatch: error
           path: tmp/input
       - name: Check core manifest before restoring sources
         env:
@@ -99,19 +108,17 @@ jobs:
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: tmp/verified-dl
-          key: zwrt-dl-v2-${{ runner.arch }}-${{ hashFiles('versions.toml', 'configs/*', 'patches/zwrt/*') }}-${{ github.run_id }}-${{ github.run_attempt }}
+          key: zwrt-dl-v3-${{ runner.arch }}-${{ hashFiles('versions.toml', 'configs/*', 'patches/zwrt/*', 'ci/download.patch') }}
           restore-keys: |
-            zwrt-dl-v2-${{ runner.arch }}-${{ hashFiles('versions.toml', 'configs/*', 'patches/zwrt/*') }}-
-            zwrt-dl-v2-${{ runner.arch }}-
+            zwrt-dl-v3-${{ runner.arch }}-${{ hashFiles('versions.toml', 'configs/*', 'patches/zwrt/*', 'ci/download.patch') }}-
+            zwrt-dl-v3-${{ runner.arch }}-
       - name: Restore compiler cache
         id: compiler
         if: inputs.cache
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
         with:
           path: tmp/ccache
-          key: zwrt-ccache-v2-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('versions.toml', 'ci/host.sh') }}-${{ github.run_id }}-${{ github.run_attempt }}
-          restore-keys: |
-            zwrt-ccache-v2-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('versions.toml', 'ci/host.sh') }}-
+          key: zwrt-ccache-v3-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('versions.toml', 'configs/*', 'patches/zwrt/*', 'ci/host.sh') }}
       - name: Prepare working caches
         run: |
           if [[ -d tmp/verified-dl ]]; then mv -T tmp/verified-dl tmp/dl; fi
@@ -120,6 +127,8 @@ jobs:
           node ci/runner.cjs capacity
       - name: Build and inspect rescue and sysupgrade images
         id: build
+        env:
+          ZWRT_STAGE_SOURCES: ${{ inputs.cache && !inputs.candidate && steps.dl.outputs.cache-primary-key != '' && steps.dl.outputs.cache-hit != 'true' }}
         run: env GITHUB_SHA="$SOURCE_SHA" node ci/runner.cjs build
       - name: Verify firmware artifacts and core identity
         id: verify
@@ -129,22 +138,27 @@ jobs:
       - name: Save verified source archives
         id: save_dl
         if: >-
-          inputs.cache && !cancelled() && !inputs.candidate && steps.dl.outputs.cache-primary-key != '' &&
+          steps.source.outcome == 'success' && !cancelled() &&
+          inputs.cache && !inputs.candidate && steps.dl.outputs.cache-primary-key != '' &&
+          steps.dl.outputs.cache-hit != 'true' &&
           ((steps.verify.outcome == 'success' && steps.build.outputs.sources == 'success') ||
-          (steps.build.outcome == 'failure' && steps.build.outputs.sources == 'compile-failed'))
+          (steps.build.outcome == 'failure' && steps.build.outputs.sources == 'compile-failed' &&
+          steps.dl.outputs.cache-matched-key != format('{0}-partial', steps.dl.outputs.cache-primary-key)))
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
         with:
           path: tmp/verified-dl
-          key: ${{ steps.dl.outputs.cache-primary-key }}
+          key: ${{ steps.dl.outputs.cache-primary-key }}${{ steps.build.outputs.sources == 'compile-failed' && '-partial' || '' }}
       - name: Save compiler cache after verification
         id: save_compiler
-        if: success() && !inputs.candidate && steps.verify.outcome == 'success' && steps.compiler.outputs.cache-primary-key != ''
+        if: >-
+          success() && inputs.cache && !inputs.candidate && steps.verify.outcome == 'success' &&
+          steps.compiler.outputs.cache-primary-key != '' && steps.compiler.outputs.cache-hit != 'true'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
         with:
           path: tmp/ccache
           key: ${{ steps.compiler.outputs.cache-primary-key }}
       - name: Report cache statistics and disk usage
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && steps.source.outcome == 'success' }}
         env:
           DL_KEY: ${{ steps.dl.outputs.cache-matched-key }}
           CC_KEY: ${{ steps.compiler.outputs.cache-matched-key }}

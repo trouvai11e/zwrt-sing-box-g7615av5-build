@@ -55,10 +55,19 @@ module.exports = function exercise({ git, env, api, run, pr, report, release }) 
         assert.ok(!body.name.includes('[Candidate') && !body.body.includes('待实机验收'));
         assert.ok(body.body.includes('/actions/runs/123') && body.body.includes('/actions/runs/456'));
         assert.ok(!Object.hasOwn(body, 'assets'));
-        return Object.assign(release, body);
+        return Object.assign(release, body, { published_at: '2027-01-01' });
     }
     const verify = () => promote(input, get, patch);
+    const newer = { draft: false, prerelease: false, published_at: '2026-12-31', tag_name: report.tag.replace('123', '124') };
+    published.push(
+        { ...newer, tag_name: report.tag.replace('123', 'hotfix') },
+        { ...newer, tag_name: report.tag.replace('123', '0124') },
+        { ...newer, tag_name: report.tag.replace('123', '9999999999999999') },
+        { ...newer, draft: true }, { ...newer, prerelease: true }, { ...newer, published_at: null });
     verify();
+    published.push(newer);
+    assert.throws(verify, /newer release/);
+    published.pop();
     input.PUBLISH = 'true';
     assert.throws(verify, /hardware acceptance/);
     input.ACCEPTED = 'true';
@@ -88,9 +97,6 @@ module.exports = function exercise({ git, env, api, run, pr, report, release }) 
     refs.push({ ref: 'refs/tags/' + report.tag });
     assert.throws(verify, /tag already exists/);
     refs.pop();
-    published.push({ draft: false, prerelease: false, tag_name: report.tag.replace('123', '124') });
-    assert.throws(verify, /newer release/);
-    published.pop();
     git('checkout', '-q', '--detach', head);
     assert.throws(() => promote({ ...input, GITHUB_SHA: head },
         path => path === '/pulls/' + pr.number ? { ...merged, merge_commit_sha: head } : get(path), patch));

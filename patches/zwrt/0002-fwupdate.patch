@@ -17,7 +17,7 @@ index 542537f..5bad821 100644
 +	option repo 'trouvai11e/zwrt-sing-box-g7615av5-build'
 +	#option proxy 'http://192.168.10.2:7890'
 diff --git a/package/utils/fwupdate/files/fwupdate.uc b/package/utils/fwupdate/files/fwupdate.uc
-index 1d9caeb..a9b6c28 100755
+index 1d9caeb..b2ac913 100755
 --- a/package/utils/fwupdate/files/fwupdate.uc
 +++ b/package/utils/fwupdate/files/fwupdate.uc
 @@ -4,20 +4,15 @@
@@ -465,7 +465,7 @@ index 1d9caeb..a9b6c28 100755
  	// The rpcd plugin starts the download in a session of its own: stop curl too.
 -	if (system([ 'kill', '-TERM', '-' + st.pid ]) != 0)
 -		system([ 'kill', '-TERM', '' + st.pid ]);
-+	if (system([ 'kill', '--', '-' + st.pid ]) != 0 &&
++	if (system([ 'kill', '-TERM', '-' + st.pid ]) != 0 &&
 +	    system([ 'kill', '-TERM', '' + st.pid ]) != 0)
 +		return 'The download could not be stopped';
 +

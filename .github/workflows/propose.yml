@@ -30,7 +30,7 @@ jobs:
         run: node ci/updates.cjs plan
   propose:
     needs: discover
-    if: inputs.create && needs.discover.outputs.target != '' && github.ref == 'refs/heads/main' && github.repository == 'trouvai11e/zwrt-sing-box-g7615av5-build'
+    if: github.run_attempt == 1 && inputs.create && needs.discover.outputs.target != '' && github.ref == 'refs/heads/main' && github.repository == 'trouvai11e/zwrt-sing-box-g7615av5-build'
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     permissions:

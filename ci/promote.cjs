@@ -93,13 +93,15 @@ function verifyRelease(release, report, files, draft) {
 
 function history(report, api) {
     const releases = [];
+    const prefix = 'g7615av5-' + report.mode + '-';
     for (let page = 1; ; page++) {
         const batch = api('/releases?per_page=100&page=' + page);
         for (const { id, tag_name, draft, prerelease, published_at } of batch) {
             releases.push({ id, tag_name, draft, prerelease, published_at });
-            const prefix = 'g7615av5-' + report.mode + '-';
-            if (!draft && !prerelease && tag_name.startsWith(prefix)) {
-                assert.ok(Number(tag_name.slice(prefix.length)) < Number(report.build_run_id),
+            if (draft !== false || prerelease !== false || !published_at || !tag_name.startsWith(prefix)) continue;
+            const run = tag_name.slice(prefix.length);
+            if (number.test(run)) {
+                assert.ok(Number(run) < Number(report.build_run_id),
                     'same or newer release already published');
             }
         }

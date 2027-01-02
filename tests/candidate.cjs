@@ -14,7 +14,8 @@ assert.equal(execFileSync('bash', ['-c', 'command -v gh'], { encoding: 'utf8' })
 process.chdir(work + '/source');
 fs.symlinkSync(root + '/ci', 'ci');
 fs.mkdirSync('patches');
-fs.writeFileSync('patches/fixture.patch', 'patch content');
+const patch = Buffer.alloc(1024 * 1024 + 1, 0xff);
+fs.writeFileSync('patches/fixture.patch', patch);
 git('add', 'patches');
 const lock = fs.readFileSync(root + '/versions.toml', 'utf8');
 function commit(content) {
@@ -51,8 +52,15 @@ function fixture(number, ref, sha, id) {
     function api(path) {
         if (path === '/git/ref/heads/main') return { object: { sha: base } };
         if (path === '/pulls/' + number) return pr;
-        if (path.startsWith('/actions/workflows/validation.yml/runs?')) return { workflow_runs: [run] };
-        assert.equal(path, '/actions/runs/' + id + '/jobs');
+        if (path.startsWith('/actions/workflows/validation.yml/runs?')) {
+            const query = new URLSearchParams(path.split('?')[1]);
+            assert.equal(query.get('event'), 'pull_request');
+            assert.equal(query.get('head_sha'), sha);
+            assert.equal(query.get('branch'), ref);
+            assert.equal(query.get('status'), 'completed');
+            return { workflow_runs: [run] };
+        }
+        assert.equal(path, '/actions/runs/' + id + '/attempts/' + run.run_attempt + '/jobs');
         return { jobs: [job] };
     }
     return { api, pr, run, job };
@@ -61,14 +69,21 @@ const { api, pr, run, job } = fixture(7, 'upgrade/zwrt-test', head, 91);
 const snapshot = resolve(env, api);
 assert.equal(snapshot.candidate_tree, git('rev-parse', head + '^{tree}'));
 assert.equal(snapshot.pins.zwrt.commit, 'a'.repeat(40));
-assert.equal(snapshot.patch_sha256['patches/fixture.patch'], createHash('sha256').update('patch content').digest('hex'));
+for (const section of ['dashboard', 'go', 'zig']) {
+    const fields = update.split('[' + section + ']\n')[1].split('\n\n')[0].trim().split('\n');
+    for (const line of fields) {
+        const [key, value] = line.split(' = ');
+        assert.equal(snapshot.pins[section]?.[key], JSON.parse(value), section + '.' + key);
+    }
+}
+assert.equal(snapshot.patch_sha256['patches/fixture.patch'], createHash('sha256').update(patch).digest('hex'));
 for (const changes of [{ MODE: 'sing-box' }, { PR: '7/../8' }, { GITHUB_RUN_ATTEMPT: '2' }]) {
     assert.throws(() => resolve({ ...env, ...changes }, api));
 }
 for (const [obj, key, value] of [
     [pr, 'state', 'closed'], [pr, 'merged', true], [pr.head.repo, 'full_name', 'fork/project'],
     [pr.head, 'ref', 'feature/test'], [pr.base, 'sha', head], [pr.head, 'sha', unexpected],
-    [pr.head, 'sha', both], [run, 'head_sha', base], [run, 'conclusion', 'failure'],
+    [pr.head, 'sha', both], [run, 'head_sha', base], [run, 'conclusion', 'failure'], [run, 'run_attempt', 0],
 ]) {
     const old = obj[key];
     obj[key] = value;
@@ -84,17 +99,25 @@ assert.equal(resolve(coreEnv, sb.api).pins.sing_box.version, '9.1.2');
 // The prior draft test created a synthetic full package. Bind its metadata to this fixture.
 fs.cpSync(work + '/full', 'tmp/release', { recursive: true });
 const info = JSON.parse(fs.readFileSync('tmp/release/build-info.json'));
-info.versions.sing_box = snapshot.pins.sing_box;
-info.versions.zwrt = snapshot.pins.zwrt;
+info.versions = snapshot.pins;
 info.commit = head;
 info.sing_box_version = info.versions.sing_box.version + '-zxsec-' + head.slice(0, 12);
 info.zwrt_revision = 'r42-' + 'a'.repeat(10);
-fs.writeFileSync('tmp/release/build-info.json', JSON.stringify(info));
 const sum = bytes => createHash('sha256').update(bytes).digest('hex');
-const manifest = fs.readdirSync('tmp/release').filter(f => f !== 'SHA256SUMS')
-    .map(f => sum(fs.readFileSync('tmp/release/' + f)) + '  ' + f + '\n').join('');
-fs.writeFileSync('tmp/release/SHA256SUMS', manifest);
-Object.assign(env, { SNAPSHOT: JSON.stringify(snapshot), CANDIDATE_SHA: head, EXPECTED: sum(manifest) });
+function packageMetadata(metadata) {
+    fs.writeFileSync('tmp/release/build-info.json', JSON.stringify(metadata));
+    const manifest = fs.readdirSync('tmp/release').filter(f => f !== 'SHA256SUMS')
+        .map(f => sum(fs.readFileSync('tmp/release/' + f)) + '  ' + f + '\n').join('');
+    fs.writeFileSync('tmp/release/SHA256SUMS', manifest);
+    return sum(manifest);
+}
+Object.assign(env, { SNAPSHOT: JSON.stringify(snapshot), CANDIDATE_SHA: head });
+for (const [name, key] of [['dashboard', 'commit'], ['go', 'sha256'], ['zig', 'version']]) {
+    const bad = structuredClone(info);
+    bad.versions[name][key] = 'stale';
+    assert.throws(() => draft({ ...env, EXPECTED: packageMetadata(bad) }, api), /version lock mismatch/);
+}
+env.EXPECTED = packageMetadata(info);
 assert.throws(() => draft({ ...env, EXPECTED: '0'.repeat(64) }, api));
 run.run_attempt++;
 assert.throws(() => draft(env, api), /candidate or validation changed/);
@@ -110,7 +133,7 @@ assert.ok(release.name.startsWith('[Candidate #7]'));
 assert.equal(report.release_id, release.id);
 assert.equal(report.artifact_id, '998');
 assert.equal(report.build_run_id, '123');
-assert.equal(report.manifest_sha256, sum(manifest));
+assert.equal(report.manifest_sha256, env.EXPECTED);
 assert.equal(report.hardware_acceptance, 'pending');
 assert.equal(release.assets.length, 6);
 for (const file of release.assets) {
@@ -129,10 +152,6 @@ const metadata = JSON.parse(fs.readFileSync('tmp/release/build-info.json'));
 Object.assign(metadata.versions, pins.pins);
 metadata.commit = core;
 metadata.sing_box_version = '9.1.2-zxsec-' + core.slice(0, 12);
-fs.writeFileSync('tmp/release/build-info.json', JSON.stringify(metadata));
-const hashes = fs.readdirSync('tmp/release').filter(f => f !== 'SHA256SUMS')
-    .map(f => sum(fs.readFileSync('tmp/release/' + f)) + '  ' + f + '\n').join('');
-fs.writeFileSync('tmp/release/SHA256SUMS', hashes);
-draft({ ...coreEnv, SNAPSHOT: JSON.stringify(pins), CANDIDATE_SHA: core, EXPECTED: sum(hashes) }, sb.api);
+draft({ ...coreEnv, SNAPSHOT: JSON.stringify(pins), CANDIDATE_SHA: core, EXPECTED: packageMetadata(metadata) }, sb.api);
 exercise({ git, env: coreEnv, ...sb, report: JSON.parse(fs.readFileSync('tmp/validation-report.json')),
     release: JSON.parse(fs.readFileSync(coreEnv.FAKE_DB)) });

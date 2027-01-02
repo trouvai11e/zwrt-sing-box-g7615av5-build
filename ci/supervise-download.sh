@@ -1,12 +1,11 @@
 #!/usr/bin/env bash
-exec 2>&1
+exec 3>&2 2>&1
 set -m
 owner=$PPID
 limit=$1
 shift
 cleanup() {
     trap '' INT TERM HUP
-    [[ -n ${job:-} ]] || return 0
     kill -TERM -- "-$job" 2>/dev/null || :
     for _ in 1 2 3 4 5; do
         kill -0 -- "-$job" 2>/dev/null || break
@@ -20,13 +19,49 @@ cleanup() {
     done
     exit 125
 }
-trap 'cleanup; exit 130' INT TERM HUP
-make "$@" download &
+cancelled=0
+leftovers=0
+trap 'cancelled=1' INT TERM HUP
+trap 'leftovers=1' USR2
+setpriv --pdeathsig USR1 bash -s -- "$$" "$@" 3>&- <<'GROUP' &
+    trap 'kill -KILL -- -$$' USR1
+    trap 'sleep 0.5 & wait "$!"; kill -KILL -- -$$' TERM
+    supervisor=$1
+    [[ $PPID == "$supervisor" ]] || exit 130
+    shift
+    has_peers() {
+        local members scanner pid group state probe=$BASHPID
+        members=$(printf '%s\n' "$BASHPID"; exec ps -eo pid=,pgid=,stat=) || return 0
+        {
+            read -r scanner
+            while read -r pid group state; do
+                if [[ $group == "$$" && $pid != "$$" && $pid != "$probe" && $pid != "$scanner" && $state != Z* ]]; then
+                    return 0
+                fi
+            done
+        } <<<"$members"
+        return 1
+    }
+    make "$@" download &
+    wait "$!"
+    rc=$?
+    # Bash can run the parent-death trap during wait even if ps is blocked.
+    has_peers &
+    if wait "$!"; then
+        # Keep the parent-death trap armed until the supervisor cleans the group.
+        kill -USR2 "$supervisor" 2>/dev/null || kill -KILL -- -$$
+        while :; do sleep 0.1 & wait "$!"; done
+    fi
+    exit "$rc"
+GROUP
 job=$!
+trap 'cleanup; exit 130' INT TERM HUP
+if (( cancelled )); then cleanup; exit 130; fi
 # Linux reports monotonic uptime in seconds with two fractional digits.
 read -r start _ < /proc/uptime || { cleanup; exit 125; }
 while kill -0 "$job" 2>/dev/null; do
     kill -0 "$owner" 2>/dev/null || { cleanup; exit 130; }
+    if (( leftovers )); then cleanup; exit 125; fi
     read -r now _ < /proc/uptime || { cleanup; exit 125; }
     if (( 10#${now/./} - 10#${start/./} >= limit )); then
         while read -r group pid name; do
@@ -43,5 +78,5 @@ done
 wait "$job"
 rc=$?
 if kill -0 -- "-$job" 2>/dev/null; then cleanup; exit 125; fi
-if (( rc > 0 && rc < 124 )); then exit 1; fi
-if (( rc != 0 )); then exit 130; fi
+if (( rc != 0 )); then echo make >&3; fi
+exit "$rc"

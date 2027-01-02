@@ -36,7 +36,7 @@ function proposal(component, base, lock, target) {
     if (core) {
         stable(old.version);
         if (old.version === target.version) assert.equal(old.commit, target.commit, 'release tag moved');
-        else assert.ok(newer(target.version, old.version), 'refuse sing-box downgrade');
+        else if (!newer(target.version, old.version)) return null;
     }
     if (content === lock) return null;
     assert.equal(upgrade(lock, content, 'full').component, component);
@@ -58,9 +58,11 @@ function proposal(component, base, lock, target) {
     return { component, base, branch, old, content, title, body };
 }
 
-function available(plan, api) {
+function available(plan, api, { afterRef = false } = {}) {
     const { base, component, branch } = plan;
-    assert.equal(api('/git/ref/heads/main').object.sha, base, 'main advanced');
+    const tip = api('/git/ref/heads/main').object.sha;
+    if (afterRef && tip !== base) return 'main 已前移，当前升级基准已过期。';
+    assert.equal(tip, base, 'main advanced');
     for (let page = 1; ; page++) {
         const pulls = api('/pulls?state=open&base=main&per_page=30&page=' + page);
         const existing = pulls.find(p => p.head.repo?.full_name === repo &&
@@ -101,12 +103,13 @@ function open(plan, api = github, create = post) {
     } else {
         head = create('/git/commits', { message: title, tree: tree.sha, parents: [base] }).sha;
         assert.match(head, sha);
-        assert.equal(api('/git/ref/heads/main').object.sha, base, 'main advanced');
+        const conflict = available(plan, api);
+        if (conflict) return { message: conflict };
         assert.equal(create('/git/refs', { ref, sha: head }).object.sha, head);
     }
     assert.equal(api('/git/ref/heads/' + branch).object.sha, head, 'upgrade branch moved');
-    const conflict = available(plan, api);
-    if (conflict) return { message: conflict };
+    const conflict = available(plan, api, { afterRef: true });
+    if (conflict) return { message: conflict + ' 已保留分支 ' + branch + '。' };
     const pr = create('/pulls', { title, body, head: branch, base: 'main' });
     assert.equal(pr.head.sha, head);
     assert.equal(pr.head.repo.full_name, repo);
@@ -129,21 +132,25 @@ function main(command, env) {
     const lock = git('show', 'HEAD:versions.toml');
     const summary = message => fs.appendFileSync(env.GITHUB_STEP_SUMMARY, '### ' + component + '\n\n' + message + '\n');
     const output = (key, value) => fs.appendFileSync(env.GITHUB_OUTPUT, key + '=' + value + '\n');
+    assert.ok(command === 'plan' || command === 'open', 'expected plan or open');
+    if (command === 'open') assert.equal(env.GITHUB_RUN_ATTEMPT, '1', 'start a new update run');
+    const target = component === 'sing-box' ? singBox() : { commit: zwrt().commit };
+    if (command === 'open') assert.deepEqual(target, JSON.parse(env.TARGET), 'upstream target changed');
+    const plan = proposal(component, base, lock, target);
+    if (!plan) {
+        assert.equal(command, 'plan', 'no change');
+        return summary('上游没有可用更新，保留当前版本。');
+    }
+    if (component === 'zwrt') ahead(plan.old.commit, target.commit);
     if (command === 'plan') {
-        const target = component === 'sing-box' ? singBox() : { commit: zwrt().commit };
-        const plan = proposal(component, base, lock, target);
-        if (!plan) return summary('已是当前版本 ' + target.commit);
-        if (component === 'zwrt') ahead(plan.old.commit, target.commit);
         const reason = available(plan, github);
         summary(plan.body + (reason ? '\n\n' + reason : '\n\n建议分支 ' + plan.branch));
         if (!reason) output('target', JSON.stringify(target));
-    } else if (command === 'open') {
-        const plan = proposal(component, base, lock, JSON.parse(env.TARGET));
-        assert.ok(plan, 'no change');
+    } else {
         const result = open(plan);
         summary(result.message);
         if (result.head) output('head', result.head);
-    } else throw new Error('expected plan or open');
+    }
 }
 
 module.exports = { proposal, available, open };

@@ -25,7 +25,7 @@ start_service() {
     lan=$(uci -q get network.lan.ipaddr)
     ctrl=$(jsonfilter -i "$PROFILE" -e '@.services[@.type="api"].listen')
     secret=$(jsonfilter -i "$PROFILE" -e '@.services[@.type="api"].secret')
-    if ! { [ "$ctrl" = "$lan" ] && [ -n "$lan" ] && [ -n "$secret" ] &&
+    if ! { [ "$ctrl" = "$lan" ] && [ -n "$lan" ] && printf '%s' "$secret" | grep -q '[^[:space:]]' &&
         [ "$(jsonfilter -i "$PROFILE" -e '@.services[@.type="api"].listen_port')" = 9095 ] &&
         [ "$(jsonfilter -i "$PROFILE" -e '@.services[@.type="api"].dashboard.enabled')" = true ] &&
         [ "$(jsonfilter -i "$PROFILE" -e '@.services[@.type="api"].dashboard.path')" = /usr/share/sing-box-dashboard ] &&

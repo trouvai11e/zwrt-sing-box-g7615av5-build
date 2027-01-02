@@ -30,7 +30,7 @@ pub(crate) fn collect(tree: &Path, run: impl FnOnce() -> Result<()>) -> Result<A
 // Stage outside the live dl directory. The save step requires an explicit output
 // written only after every copied file has passed verification.
 pub(crate) fn stage(tree: &Path, records: &Archives, reason: &str) -> Result<()> {
-    if env::var_os("GITHUB_ACTIONS").is_none() {
+    if env::var("ZWRT_STAGE_SOURCES").as_deref() != Ok("true") {
         return Ok(());
     }
     let count = snapshot(&tree.join("dl"), records, Path::new("tmp/verified-dl"))?;

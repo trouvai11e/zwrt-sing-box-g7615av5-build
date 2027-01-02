@@ -23,7 +23,7 @@ case ${1:-} in
         done
         echo '从标准输入读取独立的 Clash API 密钥。' >&2
         IFS= read -r secret || exit 2
-        case $secret in *'"'*|*'\'*|*[[:cntrl:]]*) echo '密钥包含不支持的字符' >&2; exit 2;; esac
+        case $secret in *'"'*|*\\*|*[[:cntrl:]]*) echo '密钥包含不支持的字符' >&2; exit 2;; esac
         first=$(snapshot)
         echo "已取得初始值。请在接下来的 $delay 秒内产生测试流量。" >&2
         sleep "$delay"

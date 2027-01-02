@@ -4,7 +4,7 @@ const { test } = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const { spawnSync } = require('node:child_process');
-const { reclaim, requireSpace, pressure } = require('../ci/runner.cjs');
+const { reclaim, requireSpace, pressure, hasMount } = require('../ci/runner.cjs');
 
 const repo = 'trouvai11e/zwrt-sing-box-g7615av5-build';
 const env = {
@@ -38,16 +38,60 @@ test('stop before building on low space and distinguish warning from emergency',
     assert.throws(() => pressure(2 * 1024 - 1), /stopping/);
 });
 
-test('the monitor preserves the exit status and stops a simulated full job', () => {
+function workspace(t) {
     fs.mkdirSync('tmp', { recursive: true });
     const dir = fs.mkdtempSync(process.cwd() + '/tmp/runner-');
+    t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+    return dir;
+}
+
+test('protect escaped mount points and their parents, not siblings', () => {
+    const table = '36 31 0:32 / /opt/SDK\\040one/tmp\\134cache rw - tmpfs tmpfs rw\n';
+    assert.equal(hasMount('/opt/SDK one/tmp\\cache', table), true);
+    assert.equal(hasMount('/opt/SDK one', table), true);
+    assert.equal(hasMount('/opt/SDK', table), false);
+});
+
+test('resource sampling requires an absolute temporary directory', t => {
+    const dir = workspace(t);
+    fs.mkdirSync(dir + '/undefined');
+    for (const temp of [undefined, '.', dir + '/missing']) {
+        const result = spawnSync(process.execPath, [require.resolve('../ci/runner.cjs'), 'sample', 'Build'], {
+            cwd: dir, env: { RUNNER_TEMP: temp }, encoding: 'utf8',
+        });
+        assert.equal(result.status, 1);
+        assert.match(result.stderr, /RUNNER_TEMP/);
+    }
+});
+
+test('record zero used swap when meminfo omits swap counters', t => {
+    const dir = workspace(t);
+    const preload = dir + '/meminfo.cjs';
+    fs.writeFileSync(preload, `
+        const fs = require('node:fs');
+        const read = fs.readFileSync;
+        fs.readFileSync = (path, ...args) => path === '/proc/meminfo'
+            ? 'MemTotal: 8192 kB\\nMemAvailable: 2048 kB\\n' : read(path, ...args);
+    `);
+    const result = spawnSync(process.execPath, ['-r', preload, require.resolve('../ci/runner.cjs'), 'sample', 'Build'], {
+        cwd: dir, env: { RUNNER_TEMP: dir, GITHUB_RUN_ID: '123' }, encoding: 'utf8',
+    });
+    assert.equal(result.status, 0, result.stderr);
+    const sample = JSON.parse(fs.readFileSync(dir + '/zwrt-space-123.jsonl', 'utf8'));
+    assert.equal(sample.ram, 6);
+    assert.equal(sample.swap, 0);
+});
+
+test('the monitor preserves the exit status and stops a simulated full job', t => {
+    const dir = workspace(t);
     fs.mkdirSync(dir + '/ci');
     fs.writeFileSync(dir + '/ci/build.sh', 'test "$1" = full || exit 2\necho started\n' +
-        'if [ "$CASE" = low ]; then sleep 20; fi\nexit "$CASE"\n');
+        'if [ "$CASE" = low ]; then (trap "" TERM; exec sleep 10) & wait; fi\nexit "$CASE"\n');
     const preload = dir + '/fixture.cjs';
     fs.writeFileSync(preload, `
         let first = true;
         require('node:fs').statfsSync = () => {
+            if (!first && process.env.CASE === '1') throw new Error('sampling failed');
             const free = first || process.env.CASE !== 'low' ? 40 : 1;
             first = false;
             return { bavail: free, bsize: 1024 ** 3 };
@@ -57,11 +101,16 @@ test('the monitor preserves the exit status and stops a simulated full job', () 
     `);
     for (const scenario of ['0', '1', 'low']) {
         const result = spawnSync(process.execPath, ['-r', preload, require.resolve('../ci/runner.cjs'), 'build'], {
-            cwd: dir, encoding: 'utf8', timeout: 15000,
+            cwd: dir, encoding: 'utf8', timeout: 4000,
             env: { ...process.env, RUNNER_TEMP: dir, CASE: scenario },
         });
+        assert.ifError(result.error);
         assert.equal(result.status, scenario === '0' ? 0 : 1, result.stderr);
         assert.match(result.stdout, /started/);
+        if (scenario === '1') {
+            assert.match(result.stderr, /sampling failed/);
+            assert.match(result.stderr, /firmware build failed/);
+        }
         if (scenario === 'low') assert.match(result.stderr, /less than 2 GiB/);
     }
 });

@@ -15,15 +15,16 @@ concurrency:
   cancel-in-progress: false
 jobs:
   compile:
-    if: github.ref == 'refs/heads/main'
+    if: github.repository == 'trouvai11e/zwrt-sing-box-g7615av5-build' && github.ref == 'refs/heads/main'
     uses: ./.github/workflows/compile.yml
     with:
       mode: ${{ inputs.mode }}
       source: ${{ github.sha }}
   draft:
     needs: compile
-    if: github.ref == 'refs/heads/main' && needs.compile.outputs.artifact != ''
+    if: github.repository == 'trouvai11e/zwrt-sing-box-g7615av5-build' && github.ref == 'refs/heads/main' && needs.compile.outputs.artifact != ''
     runs-on: ubuntu-24.04
+    timeout-minutes: 45
     permissions:
       contents: write
     env:
@@ -39,6 +40,7 @@ jobs:
         with:
           artifact-ids: ${{ needs.compile.outputs.artifact }}
           merge-multiple: true
+          digest-mismatch: error
           path: tmp/release
       - name: Verify files against producing job
         run: |
