@@ -26,6 +26,7 @@ jobs:
   resolve:
     if: github.ref == 'refs/heads/main' && github.repository == 'trouvai11e/zwrt-sing-box-g7615av5-build'
     runs-on: ubuntu-24.04
+    timeout-minutes: 10
     outputs:
       head: ${{ steps.pin.outputs.head }}
       snapshot: ${{ steps.pin.outputs.snapshot }}
@@ -56,6 +57,7 @@ jobs:
     needs: [resolve, compile]
     if: github.ref == 'refs/heads/main' && github.run_attempt == 1 && needs.compile.outputs.artifact != ''
     runs-on: ubuntu-24.04
+    timeout-minutes: 45
     permissions:
       actions: read
       contents: write
@@ -77,6 +79,7 @@ jobs:
         with:
           artifact-ids: ${{ needs.compile.outputs.artifact }}
           merge-multiple: true
+          digest-mismatch: error
           path: tmp/release
       - name: Verify candidate with the main branch verifier
         run: |
