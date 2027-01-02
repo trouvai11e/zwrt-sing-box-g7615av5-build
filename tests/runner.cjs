@@ -10,8 +10,16 @@ const repo = 'trouvai11e/zwrt-sing-box-g7615av5-build';
 const env = {
     GITHUB_ACTIONS: 'true', HOSTED: 'github-hosted', RUNNER_OS: 'Linux', VISIBILITY: 'public',
     GITHUB_REPOSITORY: repo, MODE: 'full', GITHUB_EVENT_NAME: 'workflow_dispatch',
-    GITHUB_REF: 'refs/heads/main', GITHUB_WORKFLOW_REF: repo + '/.github/workflows/candidate.yml@refs/heads/main',
+    GITHUB_REF: 'refs/heads/main', GITHUB_WORKFLOW_REF: repo + '/.github/workflows/build.yml@refs/heads/main',
 };
+
+test('scheduled builds use the same hosted runner restrictions', () => {
+    const scheduled = { ...env, GITHUB_EVENT_NAME: 'schedule' };
+    const paths = [];
+    reclaim(scheduled, () => 0, path => paths.push(path));
+    assert.ok(paths.length);
+    reclaim({ ...scheduled, GITHUB_WORKFLOW_REF: 'unrelated' }, () => 0, () => assert.fail());
+});
 
 test('only approved hosted full runs are eligible for cleanup', () => {
     for (const key of Object.keys(env)) {

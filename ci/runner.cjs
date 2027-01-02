@@ -10,11 +10,11 @@ const tools = ['/usr/local/lib/android/sdk', '/usr/share/dotnet', '/opt/ghc', '/
 const GiB = 1024; // Measurements below are in MiB.
 
 function reclaim(env, available, remove) {
-    const allowed = ['build', 'candidate'].map(name => repo + '/.github/workflows/' + name + '.yml@refs/heads/main');
+    const allowed = repo + '/.github/workflows/build.yml@refs/heads/main';
     if (env.GITHUB_ACTIONS !== 'true' || env.HOSTED !== 'github-hosted' || env.RUNNER_OS !== 'Linux' ||
         env.VISIBILITY !== 'public' || env.GITHUB_REPOSITORY !== repo || env.MODE !== 'full' ||
-        env.GITHUB_EVENT_NAME !== 'workflow_dispatch' || env.GITHUB_REF !== 'refs/heads/main' ||
-        !allowed.includes(env.GITHUB_WORKFLOW_REF)) return;
+        !['workflow_dispatch', 'schedule'].includes(env.GITHUB_EVENT_NAME) || env.GITHUB_REF !== 'refs/heads/main' ||
+        env.GITHUB_WORKFLOW_REF !== allowed) return;
     for (const dir of tools) {
         if (available() >= 40 * GiB) break;
         remove(dir);

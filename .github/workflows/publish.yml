@@ -1,9 +1,9 @@
-name: Publish Candidate
+name: Publish
 on:
   workflow_dispatch:
     inputs:
       run_id:
-        description: 已合并升级 PR 对应的 Build Candidate 运行 ID
+        description: 已成功生成草稿的 Build 运行 ID
         type: string
         required: true
       accepted:
@@ -16,16 +16,15 @@ on:
         default: false
 permissions: {}
 concurrency:
-  group: publish-candidate
+  group: publish
   cancel-in-progress: false
 jobs:
-  promote:
+  publish:
     if: github.ref == 'refs/heads/main' && github.repository == 'trouvai11e/zwrt-sing-box-g7615av5-build'
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     permissions:
       actions: read
-      pull-requests: read
       # Access to unpublished drafts also requires push access.
       contents: write
     env:
@@ -42,12 +41,12 @@ jobs:
         id: pin
         env:
           GH_TOKEN: ${{ github.token }}
-        run: node ci/promote.cjs select
+        run: node ci/release.cjs select
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
         with:
           github-token: ${{ github.token }}
           run-id: ${{ inputs.run_id }}
-          artifact-ids: ${{ steps.pin.outputs.receipt }}
+          artifact-ids: ${{ steps.pin.outputs.record }}
           merge-multiple: true
           digest-mismatch: error
           path: tmp/receipt
@@ -59,8 +58,8 @@ jobs:
           merge-multiple: true
           digest-mismatch: error
           path: tmp/release
-      - name: Verify merged tree and original bytes, publish only on explicit confirmation
+      - name: Verify original bytes and publish only on explicit confirmation
         env:
           GH_TOKEN: ${{ github.token }}
           PIN: ${{ steps.pin.outputs.pin }}
-        run: node ci/promote.cjs verify
+        run: node ci/release.cjs publish

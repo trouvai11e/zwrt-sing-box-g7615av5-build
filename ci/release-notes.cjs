@@ -13,6 +13,7 @@ const { sing_box, zwrt, dashboard, go, zig } = info.versions;
 const code = s => '`' + s.replaceAll('`', '｀') + '`';
 const commit = (source, hash) => `[${hash.slice(0, 12)}](https://github.com/${source}/commit/${hash})`;
 
+assert.equal(repo, 'trouvai11e/zwrt-sing-box-g7615av5-build');
 assert.equal(info.commit, sha);
 assert.equal(info.mode, MODE);
 assert.equal(info.target, 'zte_g7615av5');
@@ -26,7 +27,24 @@ if (full) {
     assert.ok(zwrt.commit.startsWith(info.zwrt_revision.split('-')[1]));
 }
 
-function changes() {
+function downloadVersions(tag) {
+    if (releases.find(r => r.tag_name === tag)?.has_build_info === false) return;
+    try {
+        assert.ok(process.env.GH_TOKEN);
+        const prior = JSON.parse(execFileSync('gh', ['release', 'download', tag, '--pattern',
+            'build-info.json', '-O', '-', '--repo', repo], { timeout: 30000, stdio: ['ignore', 'pipe', 'ignore'] }));
+        assert.equal(prior.mode, MODE);
+        assert.equal(prior.target, info.target);
+        stable(prior.versions.sing_box.version);
+        for (const pin of [prior.versions.sing_box, prior.versions.zwrt]) assert.match(pin.commit, /^[0-9a-f]{40}$/);
+        return prior.versions;
+    } catch {
+        if (process.env.PUBLISH !== undefined) throw new Error('无法核验上一正式版上游版本。');
+        console.error('无法读取上一正式版的上游版本记录。');
+    }
+}
+
+function previousRelease() {
     const prefix = `g7615av5-${MODE}-`;
     let previous = 0;
     for (const r of releases) {
@@ -34,28 +52,48 @@ function changes() {
         const id = r.tag_name.slice(prefix.length);
         if (/^[1-9]\d{0,14}$/.test(id) && +id < +run && +id > previous) previous = +id;
     }
-    const tag = prefix + previous;
-    const git = (...args) => execFileSync('git', args, { cwd: process.argv[2], encoding: 'utf8' }).trimEnd();
-    const ref = 'refs/tags/' + tag;
-    let promotedMerge;
-    if (previous) {
-        const [target, tree] = git('rev-parse', ref + '^{commit}', ref + '^{tree}').split('\n');
-        const merges = git('log', '--first-parent', '--merges', '--no-show-signature', '--format=%H %P %T',
-            ref + '..' + sha, '--');
-        const [merge, , head, mergedTree] = merges.split('\n').at(-1).split(' ');
-        if (head === target && mergedTree === tree) promotedMerge = merge;
+    return previous ? prefix + previous : undefined;
+}
+
+const tag = previousRelease();
+const previousVersions = tag && downloadVersions(tag);
+function changes() {
+    const git = (...args) => execFileSync('git', args, { cwd: process.argv[2], env: { PATH: process.env.PATH }, encoding: 'utf8' }).trimEnd();
+    let base = tag;
+    let range = sha;
+    if (tag) {
+        const ref = 'refs/tags/' + tag;
+        range = ref + '..' + sha;
+        const merges = git('log', '--first-parent', '--merges', '--reverse', '--no-show-signature', '--format=%H %P %T', range, '--');
+        if (merges) {
+            const [target, tree] = git('rev-parse', ref + '^{commit}', ref + '^{tree}').split('\n');
+            const match = merges.split('\n').map(line => line.split(' ')).find(
+                ([, , candidate, mergedTree, extra]) => candidate === target && mergedTree === tree && extra === undefined);
+            if (match) {
+                base = match[0];
+                range = base + '..' + sha;
+            }
+        }
     }
-    const range = previous ? `${promotedMerge ?? ref}..${sha}` : sha;
     const history = git('log', '--first-parent', '--no-show-signature', '-13', '--format=%H %s', range, '--');
-    const link = previous
-        ? `[与上一同类正式版 ${tag} 比较](${url}/compare/${promotedMerge ?? tag}...${sha})`
+    const link = tag
+        ? `[与上一同类正式版 ${tag} 比较](${url}/compare/${base}...${sha})`
         : `首次发布此类构建。[查看提交历史](${url}/commits/${sha})`;
-    if (!history) return link + '\n\n相较上一同类正式版没有新增提交。';
+    const updates = [];
+    if (previousVersions) {
+        const compare = (name, source, before, after) => {
+            if (before !== after) updates.push('- [' + name + ' 上游差异](https://github.com/' + source +
+                '/compare/' + before + '...' + after + ')');
+        };
+        compare('sing-box', 'SagerNet/sing-box', previousVersions.sing_box.commit, sing_box.commit);
+        if (full) compare('ZWRT', 'fxfall/ZWRT', previousVersions.zwrt.commit, zwrt.commit);
+    }
+    if (!history) return [...updates, '', link, '本项目没有新增提交。'].join('\n');
     const entries = history.split('\n');
     const lines = entries.slice(0, 12).map(line =>
         `- ${commit(repo, line.slice(0, 40))} ${code(line.slice(41, 201))}`);
     if (entries.length > 12) lines.push('', '这里只列出最近 12 条主线提交，完整记录见上方链接。');
-    return [link, '', ...lines].join('\n');
+    return [...updates, '', link, '', ...lines].join('\n');
 }
 
 const date = new Intl.DateTimeFormat('sv-SE', { timeZone: 'Asia/Shanghai' })
@@ -87,9 +125,4 @@ if (full) {
 }
 lines.push('', '### 本次更新', '', changes(), '',
     `[查看使用说明](${url}/blob/${sha}/README.md) · 上游版本见 ${code('build-info.json')}，附件摘要见 ${code('SHA256SUMS')}。`);
-const pr = process.env.CANDIDATE_PR;
-if (pr) {
-    assert.match(pr, /^[1-9]\d{0,14}$/);
-    lines.unshift(`> [PR #${pr}](${url}/pull/${pr}) 的候选产物，待实机验收。请勿直接发布此草稿。`, '');
-}
-process.stdout.write(JSON.stringify({ title: pr ? `[Candidate #${pr}] ${title}` : title, notes: lines.join('\n') }));
+process.stdout.write(JSON.stringify({ title, notes: lines.join('\n'), previousVersions }));
