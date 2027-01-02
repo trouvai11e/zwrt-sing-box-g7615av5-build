@@ -129,21 +129,25 @@ function main(command, env) {
     const lock = git('show', 'HEAD:versions.toml');
     const summary = message => fs.appendFileSync(env.GITHUB_STEP_SUMMARY, '### ' + component + '\n\n' + message + '\n');
     const output = (key, value) => fs.appendFileSync(env.GITHUB_OUTPUT, key + '=' + value + '\n');
+    assert.ok(command === 'plan' || command === 'open', 'expected plan or open');
+    if (command === 'open') assert.equal(env.GITHUB_RUN_ATTEMPT, '1', 'start a new update run');
+    const target = component === 'sing-box' ? singBox() : { commit: zwrt().commit };
+    if (command === 'open') assert.deepEqual(target, JSON.parse(env.TARGET), 'upstream target changed');
+    const plan = proposal(component, base, lock, target);
+    if (!plan) {
+        assert.equal(command, 'plan', 'no change');
+        return summary('已是当前版本 ' + target.commit);
+    }
+    if (component === 'zwrt') ahead(plan.old.commit, target.commit);
     if (command === 'plan') {
-        const target = component === 'sing-box' ? singBox() : { commit: zwrt().commit };
-        const plan = proposal(component, base, lock, target);
-        if (!plan) return summary('已是当前版本 ' + target.commit);
-        if (component === 'zwrt') ahead(plan.old.commit, target.commit);
         const reason = available(plan, github);
         summary(plan.body + (reason ? '\n\n' + reason : '\n\n建议分支 ' + plan.branch));
         if (!reason) output('target', JSON.stringify(target));
-    } else if (command === 'open') {
-        const plan = proposal(component, base, lock, JSON.parse(env.TARGET));
-        assert.ok(plan, 'no change');
+    } else {
         const result = open(plan);
         summary(result.message);
         if (result.head) output('head', result.head);
-    } else throw new Error('expected plan or open');
+    }
 }
 
 module.exports = { proposal, available, open };
