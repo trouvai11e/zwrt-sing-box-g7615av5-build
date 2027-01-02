@@ -13,7 +13,7 @@ ip link set wan up
 ip route add default via 192.0.2.1 dev wan
 before=$(ip -4 rule)
 for round in 1 2; do
-    SINGBOX_NO_PRISM_NFT=1 "$@" run -c tests/native.json &
+    "$@" run -c tests/native.json &
     pid=$!
     trap 'kill "$pid" 2>/dev/null || true; wait "$pid" 2>/dev/null || true' EXIT
     for _ in {1..24}; do

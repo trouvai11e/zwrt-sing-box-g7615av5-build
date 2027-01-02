@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 set -euo pipefail
-shellcheck -x ci/*.sh tests/*.sh
+shellcheck -x ci/*.sh tests/*.sh common-files/etc/board.d/* common-files/lib/wifi/*.sh
 sh tests/test-check-zxsec.sh
 cargo fmt --check
 cargo check --locked --all-targets

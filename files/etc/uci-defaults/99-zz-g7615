@@ -1,11 +1,4 @@
 #!/bin/sh
-# Keep an explicitly configured fallback on upgrade. Do not start it implicitly.
-/etc/init.d/prism disable
-uci set prism.config.core_type=singbox
-uci set prism.config.singbox_core_path=/usr/bin/sing-box
-uci set prism.config.core_mode=builtin
-uci set prism.config.ui_type=sing-box-dashboard
-uci commit prism
 [ -f /tmp/g7615-new-network ] || exit 0
 uci set 'system.@system[0].hostname=Trouvai11e'
 uci commit system

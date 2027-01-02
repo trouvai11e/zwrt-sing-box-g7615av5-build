@@ -42,7 +42,9 @@ setpriv --pdeathsig USR1 bash -s -- "$$" "$@" 3>&- <<'GROUP' &
         } <<<"$members"
         return 1
     }
-    make "$@" download &
+    # The top-level download recipe chains submakes with semicolons. Keep -e
+    # local to that recipe so an early failure cannot be hidden by the last one.
+    make "$@" -f Makefile -f - download <<< 'download: private .SHELLFLAGS := -ec' &
     wait "$!"
     rc=$?
     # Bash can run the parent-death trap during wait even if ps is blocked.

@@ -5,7 +5,6 @@ USE_PROCD=1
 BIN=/usr/libexec/sing-box-zxsec/sing-box
 DATA=/etc/sb-data
 PROFILE=$DATA/profile.json
-ACTIVE=/var/run/sb-native.active
 
 skip() {
     logger -t sb-native "$1"
@@ -15,12 +14,6 @@ skip() {
 start_service() {
     local lan ctrl secret diagnostic_secret
     [ -s "$PROFILE" ] || { skip "No profile. Routing without proxy."; return 0; }
-    case "$(uci -q get prism.config.enabled)" in
-        1|on|true|yes|enabled) skip "Disable Prism first"; return 1 ;;
-    esac
-    if [ -e /var/run/prism/applied.state ] || /etc/init.d/prism running >/dev/null 2>&1; then
-        skip "Stop Prism first"; return 1
-    fi
     [ -s /usr/share/sing-box-dashboard/index.html ] || { skip "Dashboard missing"; return 1; }
     lan=$(uci -q get network.lan.ipaddr)
     ctrl=$(jsonfilter -i "$PROFILE" -e '@.services[@.type="api"].listen')
@@ -46,21 +39,15 @@ start_service() {
         *) skip "Diagnostics must be loopback only"; return 1 ;;
     esac
     case "$(jsonfilter -i "$PROFILE" -e '@.inbounds[@.type="tun"].iproute2_table_index')" in
-        ""|0|2022|2023|*[!0-9]*) skip "Set an explicit TUN table outside Prism 2022/2023"; return 1 ;;
+        ""|0|2022|2023|*[!0-9]*) skip "Set an explicit TUN table other than 2022 or 2023"; return 1 ;;
     esac
     "$BIN" check -D "$DATA" -c "$PROFILE" >/dev/null 2>&1 ||
         { skip "Invalid profile or missing resource"; return 1; }
-    touch "$ACTIVE" || return 1
     procd_open_instance
     procd_set_param command "$BIN" run -D "$DATA" -c "$PROFILE"
-    procd_set_param env SINGBOX_NO_PRISM_NFT=1
     procd_set_param file "$PROFILE"
     procd_set_param respawn 3600 5 3
     procd_close_instance
-}
-
-service_stopped() {
-    rm -f "$ACTIVE"
 }
 
 service_triggers() {

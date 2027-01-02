@@ -77,7 +77,7 @@ fn retry_fetch(mut fetch: impl FnMut() -> Result<()>, mut wait: impl FnMut(u64))
     fetch()
 }
 
-pub(crate) fn get(src: &Source, dir: &Path, patches: Option<&str>) -> Result<()> {
+pub(crate) fn get(src: &Source, dir: &Path) -> Result<()> {
     fs::create_dir(dir)?;
     let git = || {
         let mut c = Command::new("git");
@@ -102,24 +102,6 @@ pub(crate) fn get(src: &Source, dir: &Path, patches: Option<&str>) -> Result<()>
         output(git().args(["rev-parse", "HEAD"]), "source commit")? == src.commit,
         "source mismatch"
     );
-    if let Some(folder) = patches {
-        let mut entries = fs::read_dir(folder)?.collect::<std::io::Result<Vec<_>>>()?;
-        entries.sort_by_key(|e| e.file_name());
-        ensure!(!entries.is_empty(), "missing patches: {folder}");
-        for entry in entries {
-            let p = entry.path().canonicalize()?;
-            ensure!(
-                entry.file_type()?.is_file() && p.extension().is_some_and(|s| s == "patch"),
-                "unexpected patch entry"
-            );
-            execute(
-                git()
-                    .args(["apply", "--index", "--whitespace=nowarn"])
-                    .arg(&p),
-                &format!("apply {}", entry.file_name().display()),
-            )?;
-        }
-    }
     Ok(())
 }
 
@@ -342,7 +324,7 @@ mod tests {
             commit: output(git().args(["rev-parse", "HEAD"]), "fixture HEAD")?,
         };
         let tree = tmp.path().join("zwrt");
-        get(&src, &tree, None)?;
+        get(&src, &tree)?;
         zwrt_revision(&src, &tree)?;
         let count = output(
             Command::new("git")
@@ -361,7 +343,7 @@ mod tests {
         let src = Versions::read()?.zwrt;
         let tmp = tempfile::tempdir()?;
         let tree = tmp.path().join("zwrt");
-        get(&src, &tree, None)?;
+        get(&src, &tree)?;
         let rev = zwrt_revision(&src, &tree)?;
         eprintln!("locked ZWRT revision: {rev}");
         Ok(())

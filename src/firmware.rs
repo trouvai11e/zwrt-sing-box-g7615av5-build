@@ -3,7 +3,6 @@ use crate::{
     build::{execute, get, output, phase},
     download, image,
     sing_box::VerifiedCore,
-    sources,
 };
 use std::{
     io::{self, BufRead, BufReader},
@@ -57,7 +56,15 @@ fn unique(dir: &Path, end: &str) -> Result<PathBuf> {
     Ok(found.remove(0))
 }
 fn overlay(src: &Path, dest: &Path) -> Result<()> {
-    fs::create_dir_all(dest)?;
+    if let Ok(meta) = fs::symlink_metadata(dest) {
+        ensure!(
+            meta.is_dir(),
+            "overlay directory conflict: {}",
+            dest.display()
+        );
+    } else {
+        fs::create_dir(dest)?;
+    }
     for item in fs::read_dir(src)? {
         let item = item?;
         if item.file_name() == ".git" {
@@ -68,6 +75,11 @@ fn overlay(src: &Path, dest: &Path) -> Result<()> {
             overlay(&item.path(), &path)?;
         } else {
             ensure!(item.file_type()?.is_file(), "unexpected overlay file");
+            ensure!(
+                fs::symlink_metadata(&path).is_err(),
+                "overlay would replace {}",
+                path.display()
+            );
             fs::copy(item.path(), path)?;
         }
     }
@@ -80,10 +92,6 @@ fn config(tree: &Path, normal: bool) -> Result<()> {
             .split_once("\n# @sysupgrade\n")
             .context("missing rescue configuration boundary")?;
         contents = base.to_owned();
-        contents = contents.replace(
-            "CONFIG_PACKAGE_luci-app-prism=y",
-            "# CONFIG_PACKAGE_luci-app-prism is not set",
-        );
     }
     fs::write(tree.join(".config"), &contents)?;
     execute(
@@ -114,16 +122,22 @@ fn config(tree: &Path, normal: bool) -> Result<()> {
     ] {
         ensure!(cfg.lines().any(|s| s == key), "missing {key}");
     }
-    ensure!(
-        cfg.contains("CONFIG_PACKAGE_luci-app-prism=y") == normal,
-        "unexpected Prism selection"
-    );
+    for pkg in [
+        "luci-app-prism",
+        "fwupdate",
+        "luci-app-fwupdate",
+        "sing-box",
+        "mihomo",
+    ] {
+        let selected = format!("CONFIG_PACKAGE_{pkg}=y");
+        ensure!(
+            !cfg.lines().any(|line| line == selected),
+            "unexpected package {pkg}"
+        );
+    }
     Ok(())
 }
 fn feeds(tree: &Path) -> Result<()> {
-    let dl = env::current_dir()?.join("tmp/dl");
-    fs::create_dir_all(&dl)?;
-    symlink(&dl, tree.join("dl"))?;
     let cache = env::current_dir()?.join("tmp/ccache");
     fs::create_dir_all(&cache)?;
     symlink(cache, tree.join(".ccache"))?;
@@ -161,28 +175,6 @@ fn feeds(tree: &Path) -> Result<()> {
 }
 
 fn customize(tree: &Path, ui: &Path, core: &VerifiedCore) -> Result<()> {
-    for name in [
-        "0001-prism.patch",
-        "0002-fwupdate.patch",
-        "0003-wireless.patch",
-    ] {
-        let patch = env::current_dir()?.join("patches/zwrt").join(name);
-        execute(
-            Command::new("git")
-                .current_dir(tree)
-                .args(["apply", "--index"])
-                .arg(patch),
-            name,
-        )?;
-    }
-    execute(
-        Command::new("node").arg("tests/prism-diag.cjs").arg(
-            tree.join(
-                "package/fxfall/luci-app-prism/htdocs/luci-static/resources/view/prism/diag.js",
-            ),
-        ),
-        "Prism diagnostics",
-    )?;
     execute(
         Command::new("sh")
             .arg("tests/dashboard.sh")
@@ -191,15 +183,17 @@ fn customize(tree: &Path, ui: &Path, core: &VerifiedCore) -> Result<()> {
             .arg(&core.version),
         "native Dashboard and API",
     )?;
-    let files = tree.join("files");
-    overlay(Path::new("files"), &files)?;
-    let version = files.join("usr/share/g7615av5");
-    fs::create_dir_all(&version)?;
-    fs::write(version.join("build-tag"), format!("{}\n", build_tag()?))?;
+    add_native_files(&tree.join("files"), ui, core.bin())
+}
+
+fn add_native_files(files: &Path, ui: &Path, core: &Path) -> Result<()> {
+    overlay(Path::new("files"), files)?;
+    fs::create_dir_all(files.join("usr/share"))?;
     overlay(ui, &files.join("usr/share/sing-box-dashboard"))?;
     let actual = files.join("usr/libexec/sing-box-zxsec/sing-box");
     fs::create_dir_all(actual.parent().context("core path")?)?;
-    fs::copy(core.bin(), &actual)?;
+    ensure!(!actual.try_exists()?, "duplicate embedded core");
+    fs::copy(core, &actual)?;
     fs::set_permissions(&actual, fs::Permissions::from_mode(0o755))?;
     fs::create_dir_all(files.join("usr/bin"))?;
     symlink(
@@ -269,30 +263,51 @@ fn compile_log(line: &str) -> &str {
     }
 }
 
-fn round(tree: &Path, normal: bool, jobs: usize) -> Result<sources::Archives> {
+fn check_upstream(tree: &Path) -> Result<()> {
+    execute(
+        Command::new("git").current_dir(tree).args([
+            "diff",
+            "--exit-code",
+            "--name-only",
+            "HEAD",
+            "--",
+        ]),
+        "ZWRT tracked files changed",
+    )
+}
+
+fn round(tree: &Path, normal: bool, jobs: usize) -> Result<()> {
     let name = if normal { "sysupgrade" } else { "rescue" };
     phase(&format!("Configure {name}"), || config(tree, normal))?;
-    let records = phase(&format!("Download {name} sources"), || {
-        sources::collect(tree, || download::run(tree, jobs))
+    check_upstream(tree)?;
+    phase(&format!("Download {name} sources"), || {
+        download::run(tree, jobs)
     })?;
-    if let Err(err) = phase(&format!("Compile {name}"), || compile(tree, jobs)) {
-        sources::stage(tree, &records, "compile-failed").unwrap_or_else(|e| {
-            eprintln!("Source cache skipped: {e}");
-        });
-        return Err(err);
-    }
-    Ok(records)
+    check_upstream(tree)?;
+    phase(&format!("Compile {name}"), || compile(tree, jobs))?;
+    check_upstream(tree)
 }
 
 pub(crate) fn prepare(tmp: &Path, core: &VerifiedCore, v: &Versions) -> Result<Images> {
     let ui = tmp.join("dashboard");
     let tree = tmp.join("zwrt");
     let revision = phase("Fetch locked sources", || {
-        get(&v.dashboard, &ui, None)?;
-        get(&v.zwrt, &tree, None)?;
+        get(&v.dashboard, &ui)?;
+        get(&v.zwrt, &tree)?;
         build::zwrt_revision(&v.zwrt, &tree)
     })?;
+    phase("Prepare unmodified ZWRT and wireless defaults", || {
+        ensure!(
+            !tree.join(".config").try_exists()?,
+            "existing upstream .config"
+        );
+        let files = tree.join("files");
+        fs::create_dir(&files).context("expected a new ZWRT files directory")?;
+        overlay(Path::new("common-files"), &files)?;
+        check_upstream(&tree)
+    })?;
     phase("Update and verify feeds", || feeds(&tree))?;
+    check_upstream(&tree)?;
     let bin = tree.join("bin/targets/zte/zx279133");
     let jobs = jobs();
     eprintln!("ZWRT make jobs: {jobs}");
@@ -302,9 +317,12 @@ pub(crate) fn prepare(tmp: &Path, core: &VerifiedCore, v: &Versions) -> Result<I
         fs::copy(unique(&bin, "-initramfs.itb")?, &rescue)?;
         image::rescue(&rescue, tmp)
     })?;
-    phase("Apply patches and overlay", || customize(&tree, &ui, core))?;
-    let records = round(&tree, true, jobs)?;
-    let images = phase("Verify sysupgrade image", || {
+    phase("Add native sing-box and firmware defaults", || {
+        customize(&tree, &ui, core)
+    })?;
+    check_upstream(&tree)?;
+    round(&tree, true, jobs)?;
+    phase("Verify sysupgrade image", || {
         let upgrade = unique(&bin, "-squashfs-sysupgrade.bin")?;
         let release = image::upgrade(&upgrade, tmp, &tree, core, &ui, &revision)?;
         let manifest = fs::read_to_string(unique(&bin, ".manifest")?)?;
@@ -334,31 +352,87 @@ pub(crate) fn prepare(tmp: &Path, core: &VerifiedCore, v: &Versions) -> Result<I
             revision,
             release,
         })
-    })?;
-    sources::stage(&tree, &records, "success").context("verify source cache snapshot")?;
-    Ok(images)
-}
-
-// GitHub uses the same run ID across retries. Zero denotes a WSL-only build.
-pub(crate) fn build_tag() -> Result<String> {
-    let id = match env::var("GITHUB_RUN_ID") {
-        Ok(raw) => {
-            let id = raw.parse::<u64>()?;
-            ensure!(
-                (1..1_000_000_000_000_000).contains(&id) && id.to_string() == raw,
-                "invalid run ID"
-            );
-            id
-        }
-        Err(env::VarError::NotPresent) if env::var_os("GITHUB_ACTIONS").is_none() => 0,
-        Err(err) => return Err(err.into()),
-    };
-    Ok(format!("g7615av5-full-{id}"))
+    })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn native_files_only_enter_the_upgrade_image() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let files = dir.path().join("files");
+        let ui = dir.path().join("dashboard");
+        let core = dir.path().join("core");
+        fs::create_dir(&ui)?;
+        fs::write(ui.join("index.html"), "offline")?;
+        fs::write(&core, "test core")?;
+        overlay(Path::new("common-files"), &files)?;
+        assert!(files.join("lib/wifi/g7615.sh").is_file());
+        assert!(files.join("etc/board.d/99-zz-g7615-wifi").is_file());
+        assert!(!files.join("usr").exists());
+        assert!(!files.join("etc/init.d/sb-native").exists());
+        assert!(!files.join("etc/uci-defaults/99-zz-g7615").exists());
+        add_native_files(&files, &ui, &core)?;
+        let target = fs::read_link(files.join("usr/bin/sing-box"))?;
+        assert_eq!(
+            fs::read(files.join(target.strip_prefix("/")?))?,
+            b"test core"
+        );
+        assert_eq!(
+            fs::read(files.join("usr/share/sing-box-dashboard/index.html"))?,
+            b"offline"
+        );
+        assert!(files.join("etc/init.d/sb-native").is_file());
+        assert!(files.join("lib/wifi/g7615.sh").is_file());
+        Ok(())
+    }
+
+    #[test]
+    fn overlays_only_add_files() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let src = dir.path().join("src");
+        let dest = dir.path().join("files");
+        fs::create_dir_all(src.join("etc"))?;
+        fs::write(src.join("etc/test"), "new")?;
+        overlay(&src, &dest)?;
+        fs::write(src.join("etc/test"), "replacement")?;
+        assert!(overlay(&src, &dest).is_err());
+        assert_eq!(fs::read_to_string(dest.join("etc/test"))?, "new");
+        symlink(&dest, dir.path().join("link"))?;
+        assert!(overlay(&src, &dir.path().join("link")).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn upstream_changes_are_detected_even_if_staged() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let tree = dir.path();
+        let git =
+            |args: &[&str]| execute(Command::new("git").current_dir(tree).args(args), "fixture");
+        git(&["init", "-q"])?;
+        fs::write(tree.join("Makefile"), "original")?;
+        git(&["add", "Makefile"])?;
+        git(&[
+            "-c",
+            "user.name=Test",
+            "-c",
+            "user.email=test@example.invalid",
+            "-c",
+            "commit.gpgsign=false",
+            "commit",
+            "-qm",
+            "fixture",
+        ])?;
+        fs::write(tree.join(".config"), "generated")?;
+        check_upstream(tree)?;
+        fs::write(tree.join("Makefile"), "edited")?;
+        assert!(check_upstream(tree).is_err());
+        git(&["add", "Makefile"])?;
+        assert!(check_upstream(tree).is_err());
+        Ok(())
+    }
 
     #[test]
     fn diagnostics_keep_errors_and_hide_credentials() {

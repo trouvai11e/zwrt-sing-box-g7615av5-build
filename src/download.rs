@@ -350,6 +350,30 @@ exec /usr/bin/ps "$@"
     }
 
     #[test]
+    fn first_failed_submake_stops_download() -> Result<()> {
+        let task = concat!(
+            "$(foreach dir,tools package,$(MAKE) $(dir)/download;)\n",
+            "tools/download:\n\t@exit 1\n",
+            "package/download:\n\t@true"
+        );
+        assert_eq!(
+            exercise(task, Duration::from_secs(3))?,
+            (false, "attempt-\n".into())
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn download_does_not_change_submake_shell_behavior() -> Result<()> {
+        let task = "$(MAKE) tools/download\ntools/download:\n\t@false; true";
+        assert_eq!(
+            exercise(task, Duration::from_secs(3))?,
+            (true, "attempt-\n".into())
+        );
+        Ok(())
+    }
+
+    #[test]
     fn transient_failure_retries_once() -> Result<()> {
         let task = "test '$(V)' = s || { echo 'curl: (28) Connection timed out' >&2; exit 1; }";
         assert_eq!(

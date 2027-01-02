@@ -15,7 +15,7 @@ on:
         options: [latest, pinned]
         default: latest
       cache:
-        description: 使用源码与编译缓存
+        description: 复用编译缓存（ccache）
         type: boolean
         default: true
 permissions:
@@ -163,46 +163,33 @@ jobs:
           merge-multiple: true
           digest-mismatch: error
           path: tmp/input
-      - name: Check core manifest before restoring sources
+      - name: Check core manifest before restoring ccache
         env:
           CORE_SUM: ${{ needs.core.outputs.checksum }}
         run: printf '%s  tmp/input/SHA256SUMS\n' "$CORE_SUM" | sha256sum -c -
       - *reuse_package
-      - name: Check disposable runner space before restoring caches
+      - name: Check disposable runner space before restoring ccache
         if: steps.existing.outputs.artifact == ''
         env:
           VISIBILITY: ${{ github.event.repository.visibility }}
           HOSTED: ${{ runner.environment }}
         run: node ci/runner.cjs prepare
-      - name: Restore verified source archives
-        id: dl
-        if: steps.existing.outputs.artifact == '' && env.USE_CACHE == 'true'
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: tmp/verified-dl
-          key: zwrt-dl-v3-${{ runner.arch }}-${{ hashFiles('versions.toml', 'configs/*', 'patches/zwrt/*', 'ci/download.patch') }}
-          restore-keys: |
-            zwrt-dl-v3-${{ runner.arch }}-${{ hashFiles('versions.toml', 'configs/*', 'patches/zwrt/*', 'ci/download.patch') }}-
-            zwrt-dl-v3-${{ runner.arch }}-
       - name: Restore compiler cache
         id: compiler
         if: steps.existing.outputs.artifact == '' && env.USE_CACHE == 'true'
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
         with:
           path: tmp/ccache
-          key: zwrt-ccache-v3-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('versions.toml', 'configs/*', 'patches/zwrt/*', 'ci/host.sh') }}
-      - name: Prepare working caches
+          key: zwrt-ccache-v4-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('versions.toml', 'configs/*', 'ci/host.sh') }}
+      - name: Prepare compiler cache
         if: steps.existing.outputs.artifact == ''
         run: |
-          if [[ -d tmp/verified-dl ]]; then mv -T tmp/verified-dl tmp/dl; fi
-          mkdir -p tmp/dl tmp/ccache
+          mkdir -p tmp/ccache
           CCACHE_DIR="$PWD/tmp/ccache" ccache -z
           node ci/runner.cjs capacity
       - name: Build and inspect rescue and sysupgrade images
         if: steps.existing.outputs.artifact == ''
         id: build
-        env:
-          ZWRT_STAGE_SOURCES: ${{ env.USE_CACHE == 'true' && steps.dl.outputs.cache-primary-key != '' && steps.dl.outputs.cache-hit != 'true' }}
         run: node ci/runner.cjs build
       - name: Verify firmware artifacts and core identity
         if: steps.existing.outputs.artifact == ''
@@ -210,19 +197,6 @@ jobs:
         env:
           FOLDER: ${{ steps.build.outputs.folder }}
         run: bash ci/build.sh verify full
-      - name: Save verified source archives
-        id: save_dl
-        if: >-
-          steps.source.outcome == 'success' && !cancelled() &&
-          env.USE_CACHE == 'true' && steps.dl.outputs.cache-primary-key != '' &&
-          steps.dl.outputs.cache-hit != 'true' &&
-          ((steps.verify.outcome == 'success' && steps.build.outputs.sources == 'success') ||
-          (steps.build.outcome == 'failure' && steps.build.outputs.sources == 'compile-failed' &&
-          steps.dl.outputs.cache-matched-key != format('{0}-partial', steps.dl.outputs.cache-primary-key)))
-        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
-        with:
-          path: tmp/verified-dl
-          key: ${{ steps.dl.outputs.cache-primary-key }}${{ steps.build.outputs.sources == 'compile-failed' && '-partial' || '' }}
       - name: Save compiler cache after verification
         id: save_compiler
         if: >-
@@ -235,19 +209,14 @@ jobs:
       - name: Report cache statistics and disk usage
         if: ${{ !cancelled() && steps.source.outcome == 'success' && steps.existing.outputs.artifact == '' }}
         env:
-          DL_KEY: ${{ steps.dl.outputs.cache-matched-key }}
           CC_KEY: ${{ steps.compiler.outputs.cache-matched-key }}
-          ARCHIVES: ${{ steps.build.outputs.archives }}
-          DL_SAVE: ${{ steps.save_dl.outcome }}
           CC_SAVE: ${{ steps.save_compiler.outcome }}
         run: |
           {
-            echo '### Caches and disk'
+            echo '### Compiler cache and disk'
             echo '~~~'
-            echo "Sources restored: ${DL_KEY:-miss}"
             echo "Compiler restored: ${CC_KEY:-miss}"
-            echo "Verified archives: ${ARCHIVES:-0}"
-            echo "Save steps: sources=$DL_SAVE compiler=$CC_SAVE"
+            echo "Compiler save: $CC_SAVE"
             [[ -d tmp/ccache ]] && CCACHE_DIR="$PWD/tmp/ccache" CCACHE_MAXSIZE=4GiB ccache -s || echo 'ccache stats unavailable'
             df -h .
             echo '~~~'
