@@ -1,5 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
+shellcheck -x ci/*.sh tests/*.sh
+sh tests/test-check-zxsec.sh
 cargo fmt --check
 cargo check --locked --all-targets
 cargo clippy --locked --all-targets -- -D warnings

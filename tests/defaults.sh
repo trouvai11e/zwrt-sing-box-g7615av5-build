@@ -1,7 +1,9 @@
 #!/usr/bin/env bash
 # Execute rootfs defaults against a synthetic UCI and procd boundary.
 set -eu
-work=$(mktemp -d)
+mkdir -p tmp
+work=$(mktemp -d "$PWD/tmp/defaults.XXXXXXXX")
+trap 'rm -rf -- "$work"' EXIT
 root=$work/fs
 mkdir -p "$root"/{tmp,var/run/prism,etc/init.d,etc/sb-data,usr/share/sing-box-dashboard,usr/libexec/sing-box-zxsec}
 log=$work/calls
@@ -35,8 +37,14 @@ nft() { echo "$guard"; }
 procd_open_instance() { echo open >> "$log"; }
 procd_set_param() { echo "$*" >> "$log"; }
 procd_close_instance() { echo close >> "$log"; }
-printf '#!/bin/sh\n[ "$1" != running ]\n' > "$root/etc/init.d/prism"
-printf '#!/bin/sh\n[ -s "$valid" ]\n' > "$root/usr/libexec/sing-box-zxsec/sing-box"
+cat >"$root/etc/init.d/prism" <<'MOCK'
+#!/bin/sh
+[ "$1" != running ]
+MOCK
+cat >"$root/usr/libexec/sing-box-zxsec/sing-box" <<'MOCK'
+#!/bin/sh
+[ -s "$valid" ]
+MOCK
 chmod +x "$root/etc/init.d/prism" "$root/usr/libexec/sing-box-zxsec/sing-box"
 export valid=$work/valid
 fix() {
@@ -62,6 +70,7 @@ for key in 'system.@system[0].hostname=Trouvai11e' 'commit system' 'luci.main.me
 done
 echo 'PASS fresh network defaults and preserved configuration'
 fix files/etc/init.d/sb-native > "$work/native"
+# shellcheck source=files/etc/init.d/sb-native
 . "$work/native"
 table=2024
 enabled=0
