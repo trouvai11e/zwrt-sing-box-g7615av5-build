@@ -36,7 +36,7 @@ function proposal(component, base, lock, target) {
     if (core) {
         stable(old.version);
         if (old.version === target.version) assert.equal(old.commit, target.commit, 'release tag moved');
-        else assert.ok(newer(target.version, old.version), 'refuse sing-box downgrade');
+        else if (!newer(target.version, old.version)) return null;
     }
     if (content === lock) return null;
     assert.equal(upgrade(lock, content, 'full').component, component);
@@ -79,7 +79,16 @@ function post(path, data) {
         { input: JSON.stringify(data), encoding: 'utf8', timeout: 30000 }));
 }
 
-function open(plan, api = github, create = post) {
+function rollbackBranch(ref, expected) {
+    assert.match(ref, /^refs\/heads\/upgrade\/(sing-box|zwrt)-[0-9a-f]{12}-[0-9a-f]{12}$/);
+    assert.match(expected, sha);
+    execFileSync('git', [
+        '-c', 'credential.helper=', '-c', 'credential.helper=!gh auth git-credential',
+        'push', '--force-with-lease=' + ref + ':' + expected, 'https://github.com/' + repo + '.git', ':' + ref,
+    ], { timeout: 30000, env: { ...process.env, GIT_TERMINAL_PROMPT: '0' } });
+}
+
+function open(plan, api = github, create = post, rollback = rollbackBranch) {
     const reason = available(plan, api);
     if (reason) return { message: reason };
     const { base, branch, title, body, content } = plan;
@@ -101,12 +110,20 @@ function open(plan, api = github, create = post) {
     } else {
         head = create('/git/commits', { message: title, tree: tree.sha, parents: [base] }).sha;
         assert.match(head, sha);
-        assert.equal(api('/git/ref/heads/main').object.sha, base, 'main advanced');
+        const conflict = available(plan, api);
+        if (conflict) return { message: conflict };
         assert.equal(create('/git/refs', { ref, sha: head }).object.sha, head);
     }
     assert.equal(api('/git/ref/heads/' + branch).object.sha, head, 'upgrade branch moved');
     const conflict = available(plan, api);
-    if (conflict) return { message: conflict };
+    if (conflict) {
+        const source = encodeURIComponent(repo.split('/')[0] + ':' + branch);
+        if (existing || api('/pulls?state=all&head=' + source + '&per_page=1').length !== 0) {
+            return { message: conflict + ' 已保留分支 ' + branch + '。' };
+        }
+        rollback(ref, head);
+        return { message: conflict + ' 已撤回本次新建分支 ' + branch + '。' };
+    }
     const pr = create('/pulls', { title, body, head: branch, base: 'main' });
     assert.equal(pr.head.sha, head);
     assert.equal(pr.head.repo.full_name, repo);
@@ -136,7 +153,7 @@ function main(command, env) {
     const plan = proposal(component, base, lock, target);
     if (!plan) {
         assert.equal(command, 'plan', 'no change');
-        return summary('已是当前版本 ' + target.commit);
+        return summary('上游没有可用更新，保留当前版本。');
     }
     if (component === 'zwrt') ahead(plan.old.commit, target.commit);
     if (command === 'plan') {

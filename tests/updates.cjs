@@ -26,8 +26,13 @@ test('two independent single-section upgrades satisfy the candidate gate', () =>
     assert.equal(proposal('zwrt', base, lock, zw.old), null);
 });
 
-test('reject tag moves, downgrades, prereleases, malformed pins and unknown components', () => {
-    for (const version of ['1.9.9', '1.8.12', '2.0.0-rc.1', '1.10.0\n']) {
+test('ignore older latest releases but reject a moved tag at the locked version', () => {
+    assert.equal(proposal('sing-box', base, lock, { ...target, version: '1.8.12' }), null);
+    assert.throws(() => proposal('sing-box', base, lock, { ...target, version: '1.9.9' }), /tag moved/);
+});
+
+test('reject prereleases, malformed pins and unknown components', () => {
+    for (const version of ['2.0.0-rc.1', '1.10.0\n']) {
         assert.throws(() => proposal('sing-box', base, lock, { ...target, version }));
     }
     assert.throws(() => proposal('zwrt', base, lock, { commit: 'deadbeef' }));
@@ -41,6 +46,10 @@ function fixture(plan) {
     function get(path) {
         if (path === '/git/ref/heads/main') return { object: { sha: state.tip } };
         if (path.startsWith('/pulls?state=open&')) return state.pulls;
+        if (path.startsWith('/pulls?state=all&head=')) {
+            assert.equal(path, '/pulls?state=all&head=' + encodeURIComponent('trouvai11e:' + branch) + '&per_page=1');
+            return state.linked || [];
+        }
         if (path.startsWith('/pulls?state=all&')) {
             assert.ok(path.includes(encodeURIComponent('trouvai11e:' + branch)));
             return state.prior;
@@ -48,7 +57,10 @@ function fixture(plan) {
         if (path === '/git/commits/' + base) return { tree: { sha: '6'.repeat(40) } };
         if (path === '/git/commits/' + head) return { parents: [{ sha: base }], tree: { sha: state.tree } };
         if (path === '/git/matching-refs/heads/' + branch) return state.refs;
-        if (path === '/git/ref/heads/' + branch) return { object: { sha: state.branchHead } };
+        if (path === '/git/ref/heads/' + branch) {
+            if (state.late) state.pulls.push(state.late);
+            return { object: { sha: state.branchHead } };
+        }
         throw new Error(path);
     }
     function create(path, body) {
@@ -61,6 +73,7 @@ function fixture(plan) {
         if (path === '/git/commits') {
             assert.deepEqual(body.parents, [base]);
             assert.equal(body.tree, tree);
+            if (state.competing) state.pulls.push(state.competing);
             return { sha: head };
         }
         if (path === '/git/refs') {
@@ -77,7 +90,14 @@ function fixture(plan) {
         state.pulls.push(pr);
         return pr;
     }
-    return { state, get, submit: () => open(plan, get, create) };
+    function rollback(ref, expected) {
+        assert.equal(ref, 'refs/heads/' + branch);
+        assert.equal(expected, head);
+        state.writes.push('rollback');
+        assert.equal(state.branchHead, expected, 'stale lease');
+        state.refs.pop();
+    }
+    return { state, get, submit: () => open(plan, get, create, rollback) };
 }
 
 test('preview is read-only, create exactly once, never rewrite or merge', () => {
@@ -102,6 +122,37 @@ test('preserve open reviews and closed decisions, ignoring forks and unrelated u
     state.prior.push({ number: 3 });
     assert.match(submit().message, /#3/);
     assert.deepEqual(state.writes, []);
+});
+
+test('a competing PR during commit preparation prevents orphan branch creation', () => {
+    const { state, submit } = fixture(sb);
+    state.competing = { number: 10, head: { ref: 'upgrade/sing-box-other', repo: { full_name: repo } } };
+    assert.match(submit().message, /#10/);
+    assert.deepEqual(state.refs, []);
+    assert.deepEqual(state.writes, ['/git/trees', '/git/commits']);
+});
+
+test('roll back only our new, unclaimed ref on a late conflict', () => {
+    const { state, submit } = fixture(zw);
+    state.late = { number: 11, head: { ref: 'upgrade/zwrt-other', repo: { full_name: repo } } };
+    assert.match(submit().message, /#11/);
+    assert.deepEqual(state.writes, ['/git/trees', '/git/commits', '/git/refs', 'rollback']);
+    assert.deepEqual(state.refs, []);
+});
+
+test('never remove a branch associated with another PR or recovered from a previous run', () => {
+    const { state, submit } = fixture(zw);
+    state.late = { number: 11, head: { ref: zw.branch, repo: { full_name: repo } } };
+    state.linked = [state.late];
+    assert.ok(submit().message.includes(zw.branch));
+    state.pulls.pop();
+    state.linked = [];
+    state.late = { number: 12, head: { ref: 'upgrade/zwrt-other', repo: { full_name: repo } } };
+    assert.ok(submit().message.includes(zw.branch));
+    assert.deepEqual(state.writes, ['/git/trees', '/git/commits', '/git/refs', '/git/trees']);
+    state.pulls.pop();
+    state.late = null;
+    assert.equal(submit().head, head);
 });
 
 test('only resume an orphan branch with the exact expected parent and tree', () => {
