@@ -17,7 +17,7 @@ zwrt-build verify full DIR
 
 - 先检查命令和参数数量。路径按单个参数传递，支持空格、中文和绝对路径。仅允许给 full 指定一次 --core-from。
 - build 先从 versions.toml 读取固定的 GitHub 来源、40 位小写十六进制提交号、工具链版本和 SHA-256。拒绝浮动分支及无效输入。指定复用时随后检查交接目录，再检查实际构建依赖。不得静默回退。
-- 内核模式只获取所需的源码、补丁和工具，生成 Linux ARM64 静态内核并验证。完整模式另读 configs/g7615av5.config、patches/zwrt/、files/，取固定的 ZWRT、四个 feeds 及官方 Dashboard。锁定目标 zte/zx279133/zte_g7615av5。
+- 内核模式只获取所需的源码、补丁和工具，生成 Linux ARM64 静态内核并验证。完整模式另读 configs/g7615av5.config、common-files/ 和 files/，取固定的 ZWRT、四个 feeds 及官方 Dashboard。不得改写已跟踪的 ZWRT 源码或覆盖上游脚本。锁定目标 zte/zx279133/zte_g7615av5。
 - 完整模式默认构建一次内核。有 --core-from 时，先对独立包执行交接复核，再验证真实 ELF、压缩内容、提交、工具链与上游版本。失败即停止。禁止通过外部输入指定其他板型、移动分支、关闭验收或发布。
 - verify 只读指定的附件目录，独立于工作目录的 versions.toml。期望提交来自 Actions 的 GITHUB_SHA 或本地 git rev-parse HEAD。两者都可用时须一致。缺少可信提交号或格式错误即失败。不得取附件自报的提交号作为期望值。
 

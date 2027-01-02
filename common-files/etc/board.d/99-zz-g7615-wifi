@@ -1,0 +1,10 @@
+#!/bin/sh
+# shellcheck source=/dev/null
+. /lib/functions/uci-defaults.sh
+
+# Require a user-supplied key even before the Wi-Fi detection callback runs.
+board_config_update
+ucidef_set_country CN
+ucidef_set_wireless 2g ZWRT-2.4G psk2
+ucidef_set_wireless 5g ZWRT-5G psk2
+board_config_flush

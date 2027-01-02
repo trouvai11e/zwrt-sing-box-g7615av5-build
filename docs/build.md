@@ -39,7 +39,7 @@ cargo test --locked --bin zwrt-build tests::locked_sing_box_tag -- --exact --ign
 
 程序版本为 `X.Y.Z-zxsec-<本仓提交前12位>`。构建信息中 `versions.sing_box.commit` 指向上游源码，`commit` 指向本仓构建提交。Dashboard 和发布说明都核对完整程序版本。复用内核时请提供同次构建的附件，旧清单缺少版本字段会被拒绝。
 
-每次升级都要重验补丁、标签、版本字符串、工具链、机型与驱动。Rust 工具链、Cargo.lock、CI Action 提交和行为规范工具的摘要也要一起复核。不要为使检查通过而改写已批准样例。
+每次升级都要重验 sing-box 补丁、标签、版本字符串、工具链、机型与驱动。Rust 工具链、Cargo.lock、CI Action 提交和行为规范工具的摘要也要一起复核。不要为使检查通过而改写已批准样例。
 
 完整构建对 ZWRT 多取一次提交历史，用 `--filter=blob:none` 保留历史目录树，省去历史文件内容。临时跟踪分支仅指向锁定 SHA，供上游 `scripts/getver.sh` 计算修订次数。获取源码后会禁用 Git 传输并在 `package/base-files` 运行一次 `git rev-list --count HEAD .`，确认上游计算包版本时无需临时联网拉取目录树。构建拒绝 `r0`、提交不匹配或镜像 `/etc/openwrt_release` 中修订号与描述不一致的产物。可在仓库根目录单独联网核对修订号。
 
@@ -57,7 +57,7 @@ bash ci/validate.sh
 
 除 Rust 检查与规范样例外，`ci/validate.sh` 还会运行下列测试。
 
-- ShellCheck 检查 `ci/` 和 `tests/` 中的 Shell 脚本，`test-check-zxsec.sh` 离线核对设备探测和计数器变化。
+- ShellCheck 检查 `ci/`、`tests/` 和 `common-files/` 中的 Shell 脚本，`test-check-zxsec.sh` 离线核对设备探测和计数器变化。
 - `upstream.cjs`、`previous.cjs` 和 `runner.cjs` 检查上游决策、历史记录与资源保护。
 - `test-smoke-zxsec.sh` 用 QEMU 替身检查完整版本。`defaults.sh` 模拟 UCI 与 procd，检查启动条件。
 - `draft.sh` 与 `release.cjs` 使用本地 Git 历史及模拟 GitHub 接口，验证上传、续传、核验与正式发布。
@@ -66,7 +66,9 @@ bash ci/validate.sh
 这些测试不访问实际设备或发布接口。若已有大量构建缓存，可以用 git checkout-index 把暂存内容导出到新的干净目录再做规范检查。通过这些测试不能替代固件解包、上机或真实云端测试。
 
 - 独立构建会检查自定义 Go 模块、静态 ARM64 ELF、完整标签、Cronet、版本、QEMU 配置、环回 HTTP 代理及诊断鉴权。完整构建再测官方静态文件与原生 API。
-- 先按目标板生成并验收无定制服务的救援环境，再叠加正式服务和 Prism 补丁构建升级包。两轮共用本次运行的源码树。工作流只使用构建器成功返回的清单路径。
+- [构建器](../src/firmware.rs)不修改 ZWRT 跟踪文件。只写构建配置，在新建的 `files/` 下放入[共用无线配置](../common-files)。遇到已有目录或同名文件冲突时停止。配置、下载和编译后核对 Git 差异。
+- 先生成救援镜像，保留上游有线管理和恢复工具。随后只在正式镜像中加入[原生服务和首启配置](../files)、已验证的特制 sing-box 和离线面板。两种镜像都排除 Prism、专用在线更新器、发行版 sing-box 和 Mihomo。
+- 构建时分别从两种镜像提取无线脚本和 ARM 工具，使用 [QEMU 场景测试](../tests/wireless.sh)检查首次探测、热插拔、配置保留和迟发现。实机验收还要检查冷启动期间的广播。
 - 解包检查 fwtool 支持机型、FIT、板级设备树、SquashFS、救援清单、ELF 一致性和微码。FIT 分区限 16 MiB。217 MiB 共享 UBI 区的 184 MiB 根文件系统上限为本仓保守策略，余量包含可写层、坏块和 UBI 开销，实际上限仍取决于设备状态。
 - 独立运行 verify 复核交接，不替代镜像或 ELF 实测。工作流额外对比生成任务传出的清单摘要，写令牌只交给草稿步骤。
 - 构建较长，先确认磁盘和内存。若托管运行器容量或时限不足，检查日志后调整构建资源，不能将失败运行的残留文件手动补入已验收目录。
@@ -113,12 +115,11 @@ bash ci/validate.sh
 
 - **下载停滞。** 下载监管依赖 util-linux 的 `setpriv --pdeathsig`，用于在监管脚本异常退出时停止同组下载进程。每次 `make download` 最多运行 15 分钟。超时或确认临时网络故障后，先清理下载进程，再降低并行度重试一次。检查首次错误与重试诊断。并行输出的最后一个包名不能单独证明该包阻塞。
 - **编译失败。** 记录首次错误、阶段和并行度。`make world` 失败后不会切换单线程重编。并行数按可用 CPU 计算，并按每个任务至少 1 GiB 可用内存估算上限。该估算不保证峰值内存足够。
-- **源码复用。** CI 优先恢复同架构、版本和配置的归档，找不到时回退到同架构的已验证归档。工作目录为 `tmp/dl`。下载时临时应用 [Make 补丁](../ci/download.patch)，让前序子任务的失败向上传递，并记录 Make 展开后的文件名与预期摘要。编译前撤销补丁。更新 ZWRT 版本时需重新核对这两处上游规则。
-- **源码保存。** 缓存键由架构、版本清单、配置、ZWRT 补丁与 `ci/download.patch` 决定。禁用缓存或精确命中时跳过暂存和保存。只有能核对 SHA-256 的普通文件才进入 `tmp/verified-dl`。复制后再次校验。若当前轮下载成功、随后编译失败，已验证的归档可保存到带 `-partial` 后缀的键，供后续构建补齐。下载中断、校验失败或取消时不保存。Runner 被强制终止时不能保证保存步骤执行。
-- **编译缓存。** `tmp/ccache` 上限 4 GiB。CI 按系统、架构、版本锁、配置、ZWRT 补丁和主机依赖脚本隔离缓存。启用缓存的主线构建未精确命中时，待固件复核成功后保存。检查 Summary 中的恢复键和 ccache 命中率。恢复缓存不代表所有编译任务都会命中。
+- **下载复用。** 救援和正式镜像共用本轮 ZWRT 源码树的 `dl/`。由上游下载规则校验归档。通过 GNU Make 的标准输入只给顶层 `download` 目标设置失败即退出，避免前序子任务失败被后续成功掩盖。不同构建之间不恢复或保存源码归档。
+- **编译缓存。** `tmp/ccache` 上限 4 GiB。CI 按系统、架构、版本锁、配置和主机依赖脚本隔离缓存。启用缓存的主线构建未精确命中时，待固件复核成功后保存。检查 Summary 中的恢复键和 ccache 命中率。恢复缓存不代表所有编译任务都会命中。
 
 ## 版本适配记录
 
-定制补丁基准为本地 sing-box-zxsec 提交 `aa21fc8118f372ceb6d30913a9d9e2fd9420ad86`。在 ZWRT 中使用 /dev/nnp。该驱动在 nnp_ctl_cdev.c 将原有 N 系列 ioctl 归一化至 V 系列。原生模式设置 SINGBOX_NO_PRISM_NFT，避免写入未由 Prism 创建的动态集合。原有硬件功能仍需实机验收。
+定制补丁基准为本地 sing-box-zxsec 提交 `aa21fc8118f372ceb6d30913a9d9e2fd9420ad86`。在 ZWRT 中使用 /dev/nnp。该驱动在 nnp_ctl_cdev.c 将原有 N 系列 ioctl 归一化至 V 系列。固件和独立程序使用同一内核，都不写入 Prism 专用 nftables 集合。原有硬件功能仍需实机验收。
 
 若 WSL 允许创建无特权用户和网络命名空间，可对相同补丁源码构建的 Linux 本机程序执行 `unshare -Urn bash tests/namespace.sh /path/to/native-sing-box`。只在隔离空间使用合成网卡，不对宿主网络执行该测试。

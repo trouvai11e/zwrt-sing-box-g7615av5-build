@@ -84,13 +84,15 @@ fn fit(f: &Path, tmp: &Path, rescue: bool) -> Result<()> {
             .status()?;
         ensure!(status.success(), "rescue xz");
         let files = output(
-            Command::new("cpio").arg("-it").arg("-F").arg(cpio),
+            Command::new("cpio").arg("-it").arg("-F").arg(&cpio),
             "rescue listing",
         )?;
         for req in [
             "sbin/sysupgrade",
             "etc/uci-defaults/99-zte-onu-network",
             "bin/busybox",
+            "etc/board.d/99-zz-g7615-wifi",
+            "lib/wifi/g7615.sh",
         ] {
             ensure!(
                 files.lines().any(|s| s.trim_start_matches("./") == req),
@@ -102,8 +104,10 @@ fn fit(f: &Path, tmp: &Path, rescue: bool) -> Result<()> {
             "sing-box-dashboard",
             "/sb-native",
             "/sing-box",
-            "99-zz-g7615",
+            "etc/uci-defaults/99-zz-g7615",
             "/mihomo",
+            "/sbin/fwupdate",
+            "/init.d/prism",
         ] {
             ensure!(!files.contains(ban), "rescue contains {ban}");
         }
@@ -111,7 +115,39 @@ fn fit(f: &Path, tmp: &Path, rescue: bool) -> Result<()> {
     Ok(())
 }
 pub(crate) fn rescue(f: &Path, tmp: &Path) -> Result<()> {
-    fit(f, tmp, true)
+    fit(f, tmp, true)?;
+    let root = tmp.join("rescue-wireless");
+    fs::create_dir(&root)?;
+    execute(
+        Command::new("cpio")
+            .current_dir(&root)
+            .args([
+                "-id",
+                "--no-absolute-filenames",
+                "--no-preserve-owner",
+                "-F",
+            ])
+            .arg(tmp.join("rescue.cpio").canonicalize()?)
+            .args([
+                "lib/*",
+                "usr/lib/*",
+                "usr/share/libubox/*",
+                "sbin/uci",
+                "sbin/wifi",
+                "usr/bin/ucode",
+                "usr/bin/jshn",
+                "etc/board.d/*",
+                "etc/hotplug.d/ieee80211/*",
+            ]),
+        "extract rescue wireless tools",
+    )?;
+    wireless(&root)
+}
+fn wireless(root: &Path) -> Result<()> {
+    execute(
+        Command::new("bash").arg("tests/wireless.sh").arg(root),
+        "first-boot and preserved Wi-Fi settings",
+    )
 }
 fn contains(dir: &Path, name: &str, needle: &str) -> Result<()> {
     ensure!(
@@ -137,53 +173,6 @@ fn system_release(text: &str, revision: &str) -> Result<String> {
         "firmware ZWRT description mismatch"
     );
     Ok(release.to_owned())
-}
-
-fn has_packaged_executable(root: &Path, name: &str) -> Result<bool> {
-    let metadata = match fs::symlink_metadata(root.join(name)) {
-        Ok(metadata) => metadata,
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(false),
-        Err(err) => return Err(err).with_context(|| format!("inspect {name}")),
-    };
-    ensure!(
-        metadata.is_file() && metadata.permissions().mode() & 0o111 != 0,
-        "not an executable regular file: {name}"
-    );
-    Ok(true)
-}
-
-fn fwupdate_has_rpc(root: &Path, config: &str) -> Result<Option<bool>> {
-    let path = "usr/sbin/fwupdate";
-    let rpc = "usr/libexec/rpcd/luci.fwupdate";
-    let luci_enabled = config
-        .lines()
-        .any(|line| line == "CONFIG_PACKAGE_luci-app-fwupdate=y");
-    if !has_packaged_executable(root, path)? {
-        ensure!(
-            !luci_enabled
-                && !config
-                    .lines()
-                    .any(|line| line == "CONFIG_PACKAGE_fwupdate=y"),
-            "missing {path}"
-        );
-        return Ok(None);
-    }
-    contains(root, path, "trouvai11e/zwrt-sing-box-g7615av5-build")?;
-    let has_rpc = has_packaged_executable(root, rpc)?;
-    ensure!(!luci_enabled || has_rpc, "missing {rpc}");
-    Ok(Some(has_rpc))
-}
-
-fn check_fwupdate(root: &Path, config: &str) -> Result<()> {
-    let Some(has_rpc) = fwupdate_has_rpc(root, config)? else {
-        return Ok(());
-    };
-    let mut command = Command::new("bash");
-    command.arg("tests/fwupdate.sh");
-    if !has_rpc {
-        command.arg("--cli-only");
-    }
-    execute(command.arg(root), "firmware release policy")
 }
 
 pub(crate) fn upgrade(
@@ -253,12 +242,17 @@ pub(crate) fn upgrade(
             .arg("dev/console"),
         "SquashFS",
     )?;
-    ensure!(
-        fs::read_to_string(root.join("usr/share/g7615av5/build-tag"))?.trim()
-            == crate::firmware::build_tag()?,
-        "wrong firmware release tag"
-    );
-    check_fwupdate(&root, &fs::read_to_string(tree.join(".config"))?)?;
+    for path in [
+        "etc/init.d/prism",
+        "usr/libexec/prism",
+        "usr/sbin/fwupdate",
+        "usr/libexec/rpcd/luci.fwupdate",
+    ] {
+        ensure!(
+            !root.join(path).try_exists()?,
+            "unwanted firmware component: {path}"
+        );
+    }
     let real = "/usr/libexec/sing-box-zxsec/sing-box";
     let bin = root.join(&real[1..]);
     ensure!(
@@ -292,8 +286,6 @@ pub(crate) fn upgrade(
         );
     }
     for (name, needle) in [
-        ("etc/config/prism", "option enabled '0'"),
-        ("etc/config/prism", "option core_type 'singbox'"),
         ("etc/init.d/sb-native", "profile.json"),
         ("etc/uci-defaults/99-zz-g7615", "hostname=Trouvai11e"),
         ("etc/uci-defaults/99-zz-g7615", "192.168.10.1"),
@@ -301,17 +293,10 @@ pub(crate) fn upgrade(
     ] {
         contains(&root, name, needle)?;
     }
-    execute(
-        Command::new("bash").arg("tests/wireless.sh").arg(&root),
-        "first-boot and preserved Wi-Fi settings",
-    )?;
+    wireless(&root)?;
     ensure!(
         root.join("etc/rc.d/S96sb-native").is_symlink(),
         "native service disabled"
-    );
-    ensure!(
-        !root.join("etc/rc.d/S95prism").is_symlink(),
-        "Prism autostart enabled"
     );
     ensure!(
         verify::digest(&ui.join("index.html"))?
@@ -358,72 +343,6 @@ fn console(list: &str) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    #[test]
-    fn fwupdate_verifies_selected_packages() -> Result<()> {
-        let root = tempfile::tempdir()?;
-        let root = root.path();
-        let cli = "CONFIG_PACKAGE_fwupdate=y";
-        let luci = "CONFIG_PACKAGE_luci-app-fwupdate=y";
-        assert_eq!(
-            fwupdate_has_rpc(root, "# CONFIG_PACKAGE_fwupdate is not set")?,
-            None
-        );
-        for config in [cli, luci] {
-            assert_eq!(
-                fwupdate_has_rpc(root, config).unwrap_err().to_string(),
-                "missing usr/sbin/fwupdate"
-            );
-        }
-        fs::create_dir_all(root.join("usr/sbin"))?;
-        let entry = root.join("usr/sbin/fwupdate");
-        let rpc = root.join("usr/libexec/rpcd/luci.fwupdate");
-        fs::write(&entry, "wrong source")?;
-        fs::set_permissions(&entry, fs::Permissions::from_mode(0o755))?;
-        assert!(fwupdate_has_rpc(root, cli).is_err());
-        fs::write(&entry, "trouvai11e/zwrt-sing-box-g7615av5-build")?;
-        assert_eq!(fwupdate_has_rpc(root, cli)?, Some(false));
-        assert_eq!(
-            fwupdate_has_rpc(root, luci).unwrap_err().to_string(),
-            "missing usr/libexec/rpcd/luci.fwupdate"
-        );
-        fs::create_dir_all(root.join("usr/libexec/rpcd"))?;
-        fs::write(&rpc, "")?;
-        fs::set_permissions(&rpc, fs::Permissions::from_mode(0o755))?;
-        assert_eq!(fwupdate_has_rpc(root, luci)?, Some(true));
-        Ok(())
-    }
-
-    #[test]
-    fn fwupdate_rejects_entries_without_execute_permission() -> Result<()> {
-        let root = tempfile::tempdir()?;
-        let root = root.path();
-        let entry = root.join("usr/sbin/fwupdate");
-        let rpc = root.join("usr/libexec/rpcd/luci.fwupdate");
-        let cli = "CONFIG_PACKAGE_fwupdate=y";
-        let luci = "CONFIG_PACKAGE_luci-app-fwupdate=y";
-        fs::create_dir_all(entry.parent().unwrap())?;
-        fs::create_dir_all(rpc.parent().unwrap())?;
-        fs::write(&entry, "trouvai11e/zwrt-sing-box-g7615av5-build")?;
-        fs::set_permissions(&entry, fs::Permissions::from_mode(0o644))?;
-        assert_eq!(
-            fwupdate_has_rpc(root, cli).unwrap_err().to_string(),
-            "not an executable regular file: usr/sbin/fwupdate"
-        );
-        assert!(fwupdate_has_rpc(root, luci).is_err());
-
-        fs::set_permissions(&entry, fs::Permissions::from_mode(0o755))?;
-        assert_eq!(fwupdate_has_rpc(root, cli)?, Some(false));
-        fs::write(&rpc, "")?;
-        fs::set_permissions(&rpc, fs::Permissions::from_mode(0o644))?;
-        assert_eq!(
-            fwupdate_has_rpc(root, luci).unwrap_err().to_string(),
-            "not an executable regular file: usr/libexec/rpcd/luci.fwupdate"
-        );
-        fs::set_permissions(&rpc, fs::Permissions::from_mode(0o755))?;
-        assert_eq!(fwupdate_has_rpc(root, luci)?, Some(true));
-        Ok(())
-    }
-
     #[test]
     fn check_revision_and_luci_description() {
         let text = "DISTRIB_RELEASE='25.12-SNAPSHOT'\nDISTRIB_REVISION='r42-0123456789'\nDISTRIB_DESCRIPTION='ZWRT 25.12-SNAPSHOT r42-0123456789'\n";

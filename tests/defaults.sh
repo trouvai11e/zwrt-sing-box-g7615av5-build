@@ -5,7 +5,7 @@ mkdir -p tmp
 work=$(mktemp -d "$PWD/tmp/defaults.XXXXXXXX")
 trap 'rm -rf -- "$work"' EXIT
 root=$work/fs
-mkdir -p "$root"/{tmp,var/run/prism,etc/init.d,etc/sb-data,usr/share/sing-box-dashboard,usr/libexec/sing-box-zxsec}
+mkdir -p "$root"/{tmp,etc/sb-data,usr/share/sing-box-dashboard,usr/libexec/sing-box-zxsec}
 log=$work/calls
 export root log
 export prior=0
@@ -14,7 +14,6 @@ uci() {
     case "$*" in
         *zte_onu_net_init*) echo "$prior" ;;
         *network.lan.ipaddr*) echo 192.168.10.1 ;;
-        *prism.config.enabled*) echo "$enabled" ;;
     esac
 }
 config_load() { :; }
@@ -37,15 +36,11 @@ nft() { echo "$guard"; }
 procd_open_instance() { echo open >> "$log"; }
 procd_set_param() { echo "$*" >> "$log"; }
 procd_close_instance() { echo close >> "$log"; }
-cat >"$root/etc/init.d/prism" <<'MOCK'
-#!/bin/sh
-[ "$1" != running ]
-MOCK
 cat >"$root/usr/libexec/sing-box-zxsec/sing-box" <<'MOCK'
 #!/bin/sh
 [ -s "$valid" ]
 MOCK
-chmod +x "$root/etc/init.d/prism" "$root/usr/libexec/sing-box-zxsec/sing-box"
+chmod +x "$root/usr/libexec/sing-box-zxsec/sing-box"
 export valid=$work/valid
 fix() {
     sed -E -e '/^\. \/lib\/functions.sh/d' -e "s#/(etc|usr|tmp|var)/#$root/\\1/#g" "$1"
@@ -65,6 +60,7 @@ prior=0
 boot
 for key in 'system.@system[0].hostname=Trouvai11e' 'commit system' 'luci.main.mediaurlbase=/luci-static/argon' \
     'network.bridge.ports=lan1' 'network.wan.device=lan1' 'network.wan.proto=dhcp' \
+    'dhcp.lan.dhcpv4=server' 'dhcp.lan.ndp=disabled' 'network.wan.ipv6=0' \
     'network.lan.ipaddr=192.168.10.1' 'dhcp.lan.ra=disabled' 'dhcp.lan.dhcpv6=disabled' 'delete network.wan6'; do
     grep -Fq "$key" "$log"
 done
@@ -73,7 +69,6 @@ fix files/etc/init.d/sb-native > "$work/native"
 # shellcheck source=files/etc/init.d/sb-native
 . "$work/native"
 table=2024
-enabled=0
 guard='9095 drop'
 controller=''
 diagnostic_key=''
@@ -83,43 +78,35 @@ printf 'fixture\n' > "$PROFILE"
 printf 'dashboard\n' > "$root/usr/share/sing-box-dashboard/index.html"
 if start_service; then exit 1; fi
 printf 'ok\n' > "$valid"
-enabled=1
-if start_service; then exit 1; fi
-table=2024
-enabled=0
 guard=''
 if start_service; then exit 1; fi
 guard='9095 drop'
 for key in '' '   ' $'\t \r'; do
     if start_service; then echo 'accepted blank native API secret'; exit 1; fi
-    test ! -e "$ACTIVE"
 done
 echo 'PASS native API rejects blank secrets'
 key='test'
 table=2022
 if start_service; then exit 1; fi
 table=2024
-test ! -e "$ACTIVE"
+if grep -qx open "$log"; then exit 1; fi
 start_service
-test -f "$ACTIVE"
 test "$(grep -c '^open$' "$log")" = 1
-grep -q SINGBOX_NO_PRISM_NFT "$log"
-service_stopped
+grep -Fxq "command $BIN run -D $DATA -c $PROFILE" "$log"
+grep -Fxq "file $PROFILE" "$log"
+grep -Fxq 'respawn 3600 5 3' "$log"
+! grep -qi prism "$log" || exit 1
 controller=127.0.0.1:9090
 for diagnostic_key in '' '   ' "$key"; do
     if start_service; then echo 'accepted missing or shared Clash secret'; exit 1; fi
-    test ! -e "$ACTIVE"
 done
+test "$(grep -c '^open$' "$log")" = 1
 diagnostic_key=separate
 start_service
-test -f "$ACTIVE"
-service_stopped
+test "$(grep -c '^open$' "$log")" = 2
+test "$(grep -c '^close$' "$log")" = 2
 echo 'PASS optional Clash controller requires an independent secret'
-table=2022
-if start_service; then exit 1; fi
-table=2024
-test ! -e "$ACTIVE"
-echo 'PASS native missing/invalid profile, mutually exclusive Prism, firewall, secret, start and stop'
+echo 'PASS native profile, firewall, secret and procd registration'
 
 # Only the built-in paths are managed. Profiles and geodata must survive upgrades.
 grep -q '^/etc/sb-data/' files/lib/upgrade/keep.d/sb-native

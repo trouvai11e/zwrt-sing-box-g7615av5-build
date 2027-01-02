@@ -2555,25 +2555,21 @@ index 0000000000000000000000000000000000000000..13b4e62aaee6ef4391b07ad1cc599f53
 +}
 diff --git a/common/zxsec/direct_offload.go b/common/zxsec/direct_offload.go
 new file mode 100644
-index 0000000000000000000000000000000000000000..577bddb988086e20dd34911d96b728e13db4cfd6
+index 0000000000000000000000000000000000000000..ae21577f7a3fbb9dccc02ae15352cc9383dc38a4
 --- /dev/null
 +++ b/common/zxsec/direct_offload.go
-@@ -0,0 +1,772 @@
+@@ -0,0 +1,535 @@
 +// SPDX-License-Identifier: MIT
 +package zxsec
 +
 +import (
-+	"encoding/binary"
-+	"errors"
 +	"net/netip"
 +	"os"
++	"slices"
 +	"strings"
 +	"sync"
 +	"sync/atomic"
-+	"syscall"
 +	"time"
-+
-+	"github.com/mdlayher/netlink"
 +
 +	"zte/zx279133sec"
 +)
@@ -2584,35 +2580,13 @@ index 0000000000000000000000000000000000000000..577bddb988086e20dd34911d96b728e1
 +	directOffloadBatchMaxElems = 64
 +
 +	directOffloadRefreshTTL = 15 * time.Minute
-+	directOffloadSetTimeout = 30 * time.Minute
 +	npuDirectHTTimeoutSec   = uint16(30 * 60)
 +
 +	directOffloadBackoffMissing = 2 * time.Second
-+	directOffloadBackoffFull    = 15 * time.Second
-+
-+	prismNFTTableName     = "prism"
-+	prismNFTDirectSetV4   = "dynamic_direct_v4"
-+	prismNFTDirectSetV6   = "dynamic_direct_v6"
-+	directOffloadNullIdx  = int32(-1)
-+	nftSetElemTimeoutMS   = uint64(30 * 60 * 1000) // 30m in ms
-+	nfnlVersion0          = uint8(0)
-+	nfprotoInet           = uint8(1)
-+	nfnlSubsysNFTables    = uint16(10)
-+	nfnlMsgBatchBegin     = netlink.HeaderType(0x10)
-+	nfnlMsgBatchEnd       = netlink.HeaderType(0x11)
-+	nftMsgNewSetElem      = netlink.HeaderType((uint16(10) << 8) | 12)
-+	nlaFlagNested         = uint16(0x8000)
-+	nftaListElem          = uint16(1)
-+	nftaDataValue         = uint16(1)
-+	nftaSetElemListTable  = uint16(1)
-+	nftaSetElemListSet    = uint16(2)
-+	nftaSetElemListElems  = uint16(3)
-+	nftaSetElemKey        = uint16(1)
-+	nftaSetElemTimeout    = uint16(4)
-+	nftaSetElemExpiration = uint16(5)
++	directOffloadNullIdx        = int32(-1)
 +)
 +
-+// DirectOffloadTelemetry reports nftables updates and NPU ioctl submissions.
++// DirectOffloadTelemetry reports NPU ioctl submissions. The legacy netlink counters stay zero.
 +type DirectOffloadTelemetry struct {
 +	Supported           bool   `json:"supported"`
 +	ActiveEntries       int    `json:"active_lru_entries"`
@@ -2794,11 +2768,6 @@ index 0000000000000000000000000000000000000000..577bddb988086e20dd34911d96b728e1
 +	return n
 +}
 +
-+type nftBatchTransport interface {
-+	ExecuteBatch(msgs []netlink.Message) error
-+	Close() error
-+}
-+
 +type npuBatchTransport interface {
 +	PushDirectBatch(addrs []netip.Addr, ttlSec uint16) error
 +	Close() error
@@ -2806,7 +2775,6 @@ index 0000000000000000000000000000000000000000..577bddb988086e20dd34911d96b728e1
 +
 +type directOffloadManager struct {
 +	supported bool
-+	openConn  func() (nftBatchTransport, error)
 +	openNPU   func() (npuBatchTransport, error)
 +	nowFn     func() time.Time
 +
@@ -2825,19 +2793,16 @@ index 0000000000000000000000000000000000000000..577bddb988086e20dd34911d96b728e1
 +	filteredIP        atomic.Uint64
 +	filteredRule      atomic.Uint64
 +	lruEvictions      atomic.Uint64
-+	batchesSent       atomic.Uint64
-+	elementsSynced    atomic.Uint64
-+	netlinkErrors     atomic.Uint64
 +	backoffSkips      atomic.Uint64
 +	npuBatchesSent    atomic.Uint64
 +	npuSubmittedCount atomic.Uint64
 +	npuIoctlErrors    atomic.Uint64
 +}
 +
-+func newDirectOffloadManager(supported bool, refreshTTL time.Duration, openFn func() (nftBatchTransport, error)) *directOffloadManager {
++func newDirectOffloadManager(supported bool, refreshTTL time.Duration, openFn func() (npuBatchTransport, error)) *directOffloadManager {
 +	return &directOffloadManager{
 +		supported: supported,
-+		openConn:  openFn,
++		openNPU:   openFn,
 +		nowFn:     time.Now,
 +		lru:       newDirectOffloadLRU(refreshTTL),
 +		queue:     make(chan directIPKey, directOffloadQueueCapacity),
@@ -2846,21 +2811,9 @@ index 0000000000000000000000000000000000000000..577bddb988086e20dd34911d96b728e1
 +	}
 +}
 +
-+func newDualDirectOffloadManager(
-+	supported bool,
-+	refreshTTL time.Duration,
-+	openNFTFn func() (nftBatchTransport, error),
-+	openNPUFn func() (npuBatchTransport, error),
-+) *directOffloadManager {
-+	m := newDirectOffloadManager(supported, refreshTTL, openNFTFn)
-+	m.openNPU = openNPUFn
-+	return m
-+}
-+
-+var defaultDirectOffload = newDualDirectOffloadManager(
++var defaultDirectOffload = newDirectOffloadManager(
 +	directOffloadPlatformSupported,
 +	directOffloadRefreshTTL,
-+	openDefaultNFTTransport,
 +	openDefaultNPUTransport,
 +)
 +
@@ -3039,250 +2992,66 @@ index 0000000000000000000000000000000000000000..577bddb988086e20dd34911d96b728e1
 +func (m *directOffloadManager) runWorker() {
 +	defer close(m.doneCh)
 +
-+	var (
-+		conn            nftBatchTransport
-+		npuConn         npuBatchTransport
-+		backoffUntil    time.Time
-+		npuBackoffUntil time.Time
-+		v4Batch         = make([]directIPKey, 0, directOffloadBatchMaxElems)
-+		v6Batch         = make([]directIPKey, 0, directOffloadBatchMaxElems)
-+		npuAddrs        = make([]netip.Addr, 0, directOffloadBatchMaxElems*2)
-+	)
++	var conn npuBatchTransport
++	var backoffUntil time.Time
 +	defer func() {
 +		if conn != nil {
 +			_ = conn.Close()
 +		}
-+		if npuConn != nil {
-+			_ = npuConn.Close()
-+		}
 +	}()
 +
-+	appendUnique := func(dst []directIPKey, k directIPKey) []directIPKey {
-+		for i := range dst {
-+			if dst[i] == k {
-+				return dst
-+			}
-+		}
-+		return append(dst, k)
-+	}
-+
++	keys := make([]directIPKey, 0, directOffloadBatchMaxElems)
++	addrs := make([]netip.Addr, 0, directOffloadBatchMaxElems)
 +	for {
-+		var first directIPKey
 +		select {
 +		case <-m.stopCh:
 +			return
-+		case first = <-m.queue:
++		case first := <-m.queue:
++			keys = append(keys[:0], first)
 +		}
 +
-+		v4Batch = v4Batch[:0]
-+		v6Batch = v6Batch[:0]
-+		if first.is6 {
-+			v6Batch = append(v6Batch, first)
-+		} else {
-+			v4Batch = append(v4Batch, first)
-+		}
-+
-+	drainLoop:
-+		for len(v4Batch) < directOffloadBatchMaxElems && len(v6Batch) < directOffloadBatchMaxElems {
++	drain:
++		for len(keys) < directOffloadBatchMaxElems {
 +			select {
 +			case next := <-m.queue:
-+				if next.is6 {
-+					v6Batch = appendUnique(v6Batch, next)
-+				} else {
-+					v4Batch = appendUnique(v4Batch, next)
++				if !slices.Contains(keys, next) {
++					keys = append(keys, next)
 +				}
 +			default:
-+				break drainLoop
++				break drain
 +			}
 +		}
 +
 +		now := m.nowFn()
-+
-+		if m.openNPU != nil && (npuBackoffUntil.IsZero() || !now.Before(npuBackoffUntil)) {
-+			if npuConn == nil {
-+				c, err := m.openNPU()
-+				if err != nil || c == nil {
-+					m.npuIoctlErrors.Add(1)
-+					npuBackoffUntil = now.Add(directOffloadBackoffMissing)
-+				} else {
-+					npuConn = c
-+				}
-+			}
-+			if npuConn != nil {
-+				npuAddrs = npuAddrs[:0]
-+				for _, k := range v4Batch {
-+					npuAddrs = append(npuAddrs, k.toAddr())
-+				}
-+				for _, k := range v6Batch {
-+					npuAddrs = append(npuAddrs, k.toAddr())
-+				}
-+				if len(npuAddrs) > 0 {
-+					if err := npuConn.PushDirectBatch(npuAddrs, npuDirectHTTimeoutSec); err != nil {
-+						m.npuIoctlErrors.Add(1)
-+						_ = npuConn.Close()
-+						npuConn = nil
-+						npuBackoffUntil = now.Add(directOffloadBackoffMissing)
-+					} else {
-+						m.npuBatchesSent.Add(1)
-+						m.npuSubmittedCount.Add(uint64(len(npuAddrs)))
-+					}
-+				}
-+			}
-+		}
-+
-+		// Channel 2: Atomic NFNL_SUBSYS_NFTABLES batch into inet prism @dynamic_direct_v4/v6.
-+		if !backoffUntil.IsZero() && now.Before(backoffUntil) {
-+			if len(v4Batch) > 0 {
-+				m.lru.clearPushStamp(v4Batch...)
-+			}
-+			if len(v6Batch) > 0 {
-+				m.lru.clearPushStamp(v6Batch...)
-+			}
-+			m.backoffSkips.Add(uint64(len(v4Batch) + len(v6Batch)))
++		if now.Before(backoffUntil) {
++			m.backoffSkips.Add(uint64(len(keys)))
++			m.lru.clearPushStamp(keys...)
 +			continue
 +		}
 +
++		var err error
 +		if conn == nil {
-+			if m.openConn == nil {
-+				if len(v4Batch) > 0 {
-+					m.lru.clearPushStamp(v4Batch...)
-+				}
-+				if len(v6Batch) > 0 {
-+					m.lru.clearPushStamp(v6Batch...)
-+				}
-+				backoffUntil = now.Add(directOffloadBackoffMissing)
++			conn, err = m.openNPU()
++		}
++		if err == nil && conn != nil {
++			addrs = addrs[:0]
++			for _, k := range keys {
++				addrs = append(addrs, k.toAddr())
++			}
++			if conn.PushDirectBatch(addrs, npuDirectHTTimeoutSec) == nil {
++				m.npuBatchesSent.Add(1)
++				m.npuSubmittedCount.Add(uint64(len(addrs)))
 +				continue
 +			}
-+			c, err := m.openConn()
-+			if err != nil || c == nil {
-+				if len(v4Batch) > 0 {
-+					m.lru.clearPushStamp(v4Batch...)
-+				}
-+				if len(v6Batch) > 0 {
-+					m.lru.clearPushStamp(v6Batch...)
-+				}
-+				m.netlinkErrors.Add(1)
-+				backoffUntil = now.Add(directOffloadBackoffMissing)
-+				continue
-+			}
-+			conn = c
 +		}
-+
-+		flushSet := func(setName string, batch []directIPKey) bool {
-+			if len(batch) == 0 {
-+				return true
-+			}
-+			msgs, err := buildNFTSetElemBatch(prismNFTTableName, setName, batch, nftSetElemTimeoutMS)
-+			if err != nil {
-+				m.lru.clearPushStamp(batch...)
-+				m.netlinkErrors.Add(1)
-+				return false
-+			}
-+			if err := conn.ExecuteBatch(msgs); err != nil {
-+				m.lru.clearPushStamp(batch...)
-+				m.netlinkErrors.Add(1)
-+				_ = conn.Close()
-+				conn = nil
-+				backoffUntil = m.nowFn().Add(classifyNFTBackoff(err))
-+				return false
-+			}
-+			m.batchesSent.Add(1)
-+			m.elementsSynced.Add(uint64(len(batch)))
-+			return true
++		if conn != nil {
++			_ = conn.Close()
++			conn = nil
 +		}
-+
-+		if !flushSet(prismNFTDirectSetV4, v4Batch) {
-+			if len(v6Batch) > 0 {
-+				m.lru.clearPushStamp(v6Batch...)
-+			}
-+			continue
-+		}
-+		_ = flushSet(prismNFTDirectSetV6, v6Batch)
++		m.npuIoctlErrors.Add(1)
++		backoffUntil = now.Add(directOffloadBackoffMissing)
++		m.lru.clearPushStamp(keys...)
 +	}
-+}
-+
-+func classifyNFTBackoff(err error) time.Duration {
-+	if errors.Is(err, syscall.ENFILE) || errors.Is(err, syscall.ENOSPC) || errors.Is(err, syscall.ENOMEM) {
-+		return directOffloadBackoffFull
-+	}
-+	return directOffloadBackoffMissing
-+}
-+
-+// buildNFTSetElemBatch encodes an atomic NFNL_SUBSYS_NFTABLES batch:
-+//   [0] NFNL_MSG_BATCH_BEGIN (res_id = NFNL_SUBSYS_NFTABLES)
-+//   [1] NFT_MSG_NEWSETELEM   (Request | Create, table="prism", set=setName,
-+//                             each key carrying NFTA_SET_ELEM_TIMEOUT and
-+//                             NFTA_SET_ELEM_EXPIRATION so existing elements
-+//                             refresh their 30m TTL in-place without NLM_F_EXCL)
-+//   [2] NFNL_MSG_BATCH_END   (Request | Acknowledge -> guarantees exactly 1 ACK)
-+func buildNFTSetElemBatch(tableName, setName string, keys []directIPKey, timeoutMS uint64) ([]netlink.Message, error) {
-+	ae := netlink.NewAttributeEncoder()
-+	ae.ByteOrder = binary.BigEndian
-+	ae.String(nftaSetElemListTable, tableName)
-+	ae.String(nftaSetElemListSet, setName)
-+
-+	var timeoutBuf [8]byte
-+	binary.BigEndian.PutUint64(timeoutBuf[:], timeoutMS)
-+
-+	ae.Nested(nftaSetElemListElems, func(listAE *netlink.AttributeEncoder) error {
-+		listAE.ByteOrder = binary.BigEndian
-+		for _, k := range keys {
-+			ipBytes := k.b[:4]
-+			if k.is6 {
-+				ipBytes = k.b[:16]
-+			}
-+			elemKey := ipBytes
-+			listAE.Nested(nftaListElem, func(elemAE *netlink.AttributeEncoder) error {
-+				elemAE.ByteOrder = binary.BigEndian
-+				elemAE.Nested(nftaSetElemKey, func(keyAE *netlink.AttributeEncoder) error {
-+					keyAE.ByteOrder = binary.BigEndian
-+					keyAE.Bytes(nftaDataValue, elemKey)
-+					return nil
-+				})
-+				if timeoutMS > 0 {
-+					elemAE.Bytes(nftaSetElemTimeout, timeoutBuf[:])
-+					elemAE.Bytes(nftaSetElemExpiration, timeoutBuf[:])
-+				}
-+				return nil
-+			})
-+		}
-+		return nil
-+	})
-+
-+	attrs, err := ae.Encode()
-+	if err != nil {
-+		return nil, err
-+	}
-+
-+	batchHdr := [4]byte{0, nfnlVersion0, 0, byte(nfnlSubsysNFTables)}
-+	elemData := make([]byte, 4+len(attrs))
-+	elemData[0] = nfprotoInet
-+	elemData[1] = nfnlVersion0
-+	copy(elemData[4:], attrs)
-+
-+	return []netlink.Message{
-+		{
-+			Header: netlink.Header{
-+				Type:  nfnlMsgBatchBegin,
-+				Flags: netlink.Request,
-+			},
-+			Data: append([]byte(nil), batchHdr[:]...),
-+		},
-+		{
-+			Header: netlink.Header{
-+				Type:  nftMsgNewSetElem,
-+				Flags: netlink.Request | netlink.Create,
-+			},
-+			Data: elemData,
-+		},
-+		{
-+			Header: netlink.Header{
-+				Type:  nfnlMsgBatchEnd,
-+				Flags: netlink.Request | netlink.Acknowledge,
-+			},
-+			Data: append([]byte(nil), batchHdr[:]...),
-+		},
-+	}, nil
 +}
 +
 +func (m *directOffloadManager) snapshot() DirectOffloadTelemetry {
@@ -3296,9 +3065,6 @@ index 0000000000000000000000000000000000000000..577bddb988086e20dd34911d96b728e1
 +		FilteredIP:          m.filteredIP.Load(),
 +		FilteredRule:        m.filteredRule.Load(),
 +		LRUEvictions:        m.lruEvictions.Load(),
-+		BatchesSent:         m.batchesSent.Load(),
-+		ElementsSynced:      m.elementsSynced.Load(),
-+		NetlinkErrors:       m.netlinkErrors.Load(),
 +		BackoffSkips:        m.backoffSkips.Load(),
 +		NPUBatchesSent:      m.npuBatchesSent.Load(),
 +		NPUSubmitted:        m.npuSubmittedCount.Load(),
@@ -3315,9 +3081,6 @@ index 0000000000000000000000000000000000000000..577bddb988086e20dd34911d96b728e1
 +	m.filteredIP.Store(0)
 +	m.filteredRule.Store(0)
 +	m.lruEvictions.Store(0)
-+	m.batchesSent.Store(0)
-+	m.elementsSynced.Store(0)
-+	m.netlinkErrors.Store(0)
 +	m.backoffSkips.Store(0)
 +	m.npuBatchesSent.Store(0)
 +	m.npuSubmittedCount.Store(0)
@@ -3333,67 +3096,28 @@ index 0000000000000000000000000000000000000000..577bddb988086e20dd34911d96b728e1
 +}
 diff --git a/common/zxsec/direct_offload_linux.go b/common/zxsec/direct_offload_linux.go
 new file mode 100644
-index 0000000000000000000000000000000000000000..d261eca65e00597668fa5557f9babfe292b5fcf1
+index 0000000000000000000000000000000000000000..a39c1049930a2a5801bf6ecca7232fd4db38a739
 --- /dev/null
 +++ b/common/zxsec/direct_offload_linux.go
-@@ -0,0 +1,51 @@
+@@ -0,0 +1,12 @@
 +//go:build linux
 +
 +// SPDX-License-Identifier: MIT
 +package zxsec
 +
-+import (
-+	"time"
-+
-+	"github.com/mdlayher/netlink"
-+	"golang.org/x/sys/unix"
-+
-+	"zte/zx279133sec"
-+)
++import "zte/zx279133sec"
 +
 +const directOffloadPlatformSupported = true
-+
-+type linuxNFTBatchConn struct {
-+	conn *netlink.Conn
-+}
-+
-+func openDefaultNFTTransport() (nftBatchTransport, error) {
-+	c, err := netlink.Dial(unix.NETLINK_NETFILTER, nil)
-+	if err != nil {
-+		return nil, err
-+	}
-+	return &linuxNFTBatchConn{conn: c}, nil
-+}
 +
 +func openDefaultNPUTransport() (npuBatchTransport, error) {
 +	return zx279133sec.OpenNPUCtlDirect()
 +}
-+
-+func (c *linuxNFTBatchConn) ExecuteBatch(msgs []netlink.Message) error {
-+	_ = c.conn.SetDeadline(time.Now().Add(2 * time.Second))
-+	defer func() {
-+		_ = c.conn.SetDeadline(time.Time{})
-+	}()
-+
-+	if _, err := c.conn.SendMessages(msgs); err != nil {
-+		return err
-+	}
-+	_, err := c.conn.Receive()
-+	return err
-+}
-+
-+func (c *linuxNFTBatchConn) Close() error {
-+	if c == nil || c.conn == nil {
-+		return nil
-+	}
-+	return c.conn.Close()
-+}
 diff --git a/common/zxsec/direct_offload_other.go b/common/zxsec/direct_offload_other.go
 new file mode 100644
-index 0000000000000000000000000000000000000000..62c22180222147848e63b0afb3fb71e99104247e
+index 0000000000000000000000000000000000000000..5f4c39b37a760ee446b604c7e9bab019e31865b1
 --- /dev/null
 +++ b/common/zxsec/direct_offload_other.go
-@@ -0,0 +1,16 @@
+@@ -0,0 +1,12 @@
 +//go:build !linux
 +
 +// SPDX-License-Identifier: MIT
@@ -3403,37 +3127,28 @@ index 0000000000000000000000000000000000000000..62c22180222147848e63b0afb3fb71e9
 +
 +const directOffloadPlatformSupported = false
 +
-+func openDefaultNFTTransport() (nftBatchTransport, error) {
-+	return nil, syscall.EOPNOTSUPP
-+}
-+
 +func openDefaultNPUTransport() (npuBatchTransport, error) {
 +	return nil, syscall.EOPNOTSUPP
 +}
 diff --git a/common/zxsec/direct_offload_test.go b/common/zxsec/direct_offload_test.go
 new file mode 100644
-index 0000000000000000000000000000000000000000..f893cfbd1daec07f4ccfae89ffd5db0b48d7dbe9
+index 0000000000000000000000000000000000000000..1bddf4b33ae52115f6a30445404e8c960cef0aa6
 --- /dev/null
 +++ b/common/zxsec/direct_offload_test.go
-@@ -0,0 +1,785 @@
+@@ -0,0 +1,375 @@
 +// SPDX-License-Identifier: MIT
 +package zxsec
 +
 +import (
 +	"context"
-+	"encoding/binary"
 +	"encoding/json"
-+	"fmt"
 +	"net"
 +	"net/netip"
-+	"sync"
 +	"syscall"
 +	"testing"
 +	"testing/synctest"
 +	"time"
 +
-+	"github.com/mdlayher/netlink"
-+	"github.com/mdlayher/netlink/nltest"
 +	"github.com/sagernet/sing-box/adapter"
 +	C "github.com/sagernet/sing-box/constant"
 +	"github.com/sagernet/sing-box/route/rule"
@@ -3476,9 +3191,9 @@ index 0000000000000000000000000000000000000000..f893cfbd1daec07f4ccfae89ffd5db0b
 +		"192.0.2.1",
 +		"192.88.99.1",
 +		"192.168.1.1",
-+		"198.18.0.1",      // TUN subnet 198.18.0.0/30
-+		"198.18.0.55",     // Fake-IPv4
-+		"198.19.255.254",  // Fake-IPv4 upper half
++		"198.18.0.1",     // TUN subnet 198.18.0.0/30
++		"198.18.0.55",    // Fake-IPv4
++		"198.19.255.254", // Fake-IPv4 upper half
 +		"::ffff:198.18.0.8",
 +		"198.51.100.1",
 +		"203.0.113.1",
@@ -3489,12 +3204,12 @@ index 0000000000000000000000000000000000000000..f893cfbd1daec07f4ccfae89ffd5db0b
 +		"::1",
 +		"64:ff9b::1.1.1.1",
 +		"100::1",
-+		"2001::1",        // Teredo
-+		"2001:2::1",      // Benchmarking
-+		"2001:db8::1",    // Documentation
-+		"fc00::1",        // Fake-IPv6
-+		"fc00::1234",     // Fake-IPv6
-+		"fd00::1",        // LAN ULA
++		"2001::1",           // Teredo
++		"2001:2::1",         // Benchmarking
++		"2001:db8::1",       // Documentation
++		"fc00::1",           // Fake-IPv6
++		"fc00::1234",        // Fake-IPv6
++		"fd00::1",           // LAN ULA
 +		"fdfe:dcba:9876::1", // TUN IPv6 subnet
 +		"fe80::1",
 +		"fe80::1%eth0",
@@ -3601,268 +3316,6 @@ index 0000000000000000000000000000000000000000..f893cfbd1daec07f4ccfae89ffd5db0b
 +	}
 +}
 +
-+type decodedBatchElem struct {
-+	ip         netip.Addr
-+	timeoutMS  uint64
-+	expiresMS  uint64
-+	hasTimeout bool
-+	hasExpires bool
-+}
-+
-+type decodedNFTSetBatch struct {
-+	table string
-+	set   string
-+	elems []decodedBatchElem
-+}
-+
-+func decodeAndVerifyNFTBatch(t *testing.T, req []netlink.Message) decodedNFTSetBatch {
-+	t.Helper()
-+	if len(req) != 3 {
-+		t.Fatalf("expected 3 netlink messages in batch, got %d", len(req))
-+	}
-+	if req[0].Header.Type != nfnlMsgBatchBegin || req[0].Header.Flags != netlink.Request {
-+		t.Fatalf("bad BATCH_BEGIN header: %+v", req[0].Header)
-+	}
-+	if len(req[0].Data) != 4 || binary.BigEndian.Uint16(req[0].Data[2:4]) != nfnlSubsysNFTables {
-+		t.Fatalf("bad BATCH_BEGIN payload: %x", req[0].Data)
-+	}
-+	if req[2].Header.Type != nfnlMsgBatchEnd || req[2].Header.Flags != (netlink.Request|netlink.Acknowledge) {
-+		t.Fatalf("bad BATCH_END header (must carry single ACK flag): %+v", req[2].Header)
-+	}
-+
-+	msg := req[1]
-+	if msg.Header.Type != nftMsgNewSetElem {
-+		t.Fatalf("unexpected msg[1] type: 0x%x", msg.Header.Type)
-+	}
-+	if msg.Header.Flags != (netlink.Request | netlink.Create) {
-+		t.Fatalf("msg[1] flags must be Request|Create (no Excl, no duplicate Ack): 0x%x", msg.Header.Flags)
-+	}
-+	if len(msg.Data) < 4 || msg.Data[0] != nfprotoInet || msg.Data[1] != nfnlVersion0 {
-+		t.Fatalf("bad nfgenmsg header: %x", msg.Data)
-+	}
-+
-+	var out decodedNFTSetBatch
-+	ad, err := netlink.NewAttributeDecoder(msg.Data[4:])
-+	if err != nil {
-+		t.Fatalf("NewAttributeDecoder: %v", err)
-+	}
-+	ad.ByteOrder = binary.BigEndian
-+	for ad.Next() {
-+		switch ad.Type() {
-+		case nftaSetElemListTable:
-+			out.table = ad.String()
-+		case nftaSetElemListSet:
-+			out.set = ad.String()
-+		case nftaSetElemListElems:
-+			ad.Nested(func(listAD *netlink.AttributeDecoder) error {
-+				listAD.ByteOrder = binary.BigEndian
-+				for listAD.Next() {
-+					if listAD.Type() != nftaListElem {
-+						return fmt.Errorf("expected NFTA_LIST_ELEM (1), got %d", listAD.Type())
-+					}
-+					var elem decodedBatchElem
-+					listAD.Nested(func(elemAD *netlink.AttributeDecoder) error {
-+						elemAD.ByteOrder = binary.BigEndian
-+						for elemAD.Next() {
-+							switch elemAD.Type() {
-+							case nftaSetElemKey:
-+								elemAD.Nested(func(keyAD *netlink.AttributeDecoder) error {
-+									keyAD.ByteOrder = binary.BigEndian
-+									for keyAD.Next() {
-+										if keyAD.Type() == nftaDataValue {
-+											ip, ok := netip.AddrFromSlice(keyAD.Bytes())
-+											if !ok {
-+												return fmt.Errorf("invalid IP slice len=%d", len(keyAD.Bytes()))
-+											}
-+											elem.ip = ip
-+										}
-+									}
-+									return keyAD.Err()
-+								})
-+							case nftaSetElemTimeout:
-+								elem.timeoutMS = elemAD.Uint64()
-+								elem.hasTimeout = true
-+							case nftaSetElemExpiration:
-+								elem.expiresMS = elemAD.Uint64()
-+								elem.hasExpires = true
-+							}
-+						}
-+						return elemAD.Err()
-+					})
-+					out.elems = append(out.elems, elem)
-+				}
-+				return listAD.Err()
-+			})
-+		}
-+	}
-+	if err := ad.Err(); err != nil {
-+		t.Fatalf("attribute decode error: %v", err)
-+	}
-+	return out
-+}
-+
-+type nltestBatchTransport struct {
-+	conn *netlink.Conn
-+}
-+
-+func (c *nltestBatchTransport) ExecuteBatch(msgs []netlink.Message) error {
-+	if _, err := c.conn.SendMessages(msgs); err != nil {
-+		return err
-+	}
-+	_, err := c.conn.Receive()
-+	return err
-+}
-+
-+func (c *nltestBatchTransport) Close() error {
-+	return c.conn.Close()
-+}
-+
-+func TestDirectOffloadNetlinkWorkerAndBackoffRecovery(t *testing.T) {
-+	var (
-+		mu       sync.Mutex
-+		now      = time.Unix(1_700_000_000, 0)
-+		nextErr  int32 // negative errno (e.g. -int32(syscall.ENOENT)) or 0
-+		received []decodedNFTSetBatch
-+	)
-+
-+	openMock := func() (nftBatchTransport, error) {
-+		c := nltest.Dial(func(req []netlink.Message) ([]netlink.Message, error) {
-+			parsed := decodeAndVerifyNFTBatch(t, req)
-+			mu.Lock()
-+			code := nextErr
-+			if code == 0 {
-+				received = append(received, parsed)
-+			}
-+			mu.Unlock()
-+
-+			errBuf := make([]byte, 4+16)
-+			binary.NativeEndian.PutUint32(errBuf[0:4], uint32(code))
-+			ackHdr := req[2].Header
-+			if code < 0 {
-+				ackHdr = req[1].Header
-+			}
-+			binary.NativeEndian.PutUint32(errBuf[4:8], ackHdr.Length)
-+			binary.NativeEndian.PutUint16(errBuf[8:10], uint16(ackHdr.Type))
-+			binary.NativeEndian.PutUint16(errBuf[10:12], uint16(ackHdr.Flags))
-+			binary.NativeEndian.PutUint32(errBuf[12:16], ackHdr.Sequence)
-+			binary.NativeEndian.PutUint32(errBuf[16:20], ackHdr.PID)
-+
-+			return []netlink.Message{{
-+				Header: netlink.Header{
-+					Type:     netlink.Error,
-+					Sequence: ackHdr.Sequence,
-+					PID:      ackHdr.PID,
-+				},
-+				Data: errBuf,
-+			}}, nil
-+		})
-+		return &nltestBatchTransport{conn: c}, nil
-+	}
-+
-+	mgr := newDirectOffloadManager(true, 15*time.Minute, openMock)
-+	mgr.nowFn = func() time.Time {
-+		mu.Lock()
-+		defer mu.Unlock()
-+		return now
-+	}
-+	defer func() {
-+		mgr.stop()
-+		<-mgr.doneCh
-+	}()
-+
-+	// Phase 1: Simulate cold-boot race where `table inet prism` is not loaded yet (-ENOENT).
-+	mu.Lock()
-+	nextErr = -int32(syscall.ENOENT)
-+	mu.Unlock()
-+
-+	ip4 := netip.MustParseAddr("17.253.144.10")
-+	ip6 := netip.MustParseAddr("2400:3200::1")
-+	mgr.record("tproxy", false, 1, true, ip4)
-+
-+	deadline := time.Now().Add(2 * time.Second)
-+	for time.Now().Before(deadline) {
-+		if mgr.snapshot().NetlinkErrors >= 1 {
-+			break
-+		}
-+		time.Sleep(5 * time.Millisecond)
-+	}
-+	if st := mgr.snapshot(); st.NetlinkErrors != 1 {
-+		t.Fatalf("expected 1 Netlink ENOENT error, got %+v", st)
-+	}
-+
-+	// Phase 2: Advance clock past 2s ENOENT backoff and simulate `table inet prism` ready.
-+	mu.Lock()
-+	now = now.Add(3 * time.Second)
-+	nextErr = 0
-+	mu.Unlock()
-+
-+	// Concurrent burst including the previously failed ip4 (must self-heal!) + ip6 + filtered non-public IPs.
-+	var wg sync.WaitGroup
-+	for g := 0; g < 8; g++ {
-+		wg.Add(1)
-+		go func(id int) {
-+			defer wg.Done()
-+			mgr.record("tproxy", false, 1, true, ip4, ip6)
-+			mgr.record("tun", false, 1, true, netip.MustParseAddr(fmt.Sprintf("223.5.5.%d", id+1)))
-+			// Filtered calls: Fake-IP, port-scoped rule, selector group, RFC1918
-+			mgr.record("tproxy", true, 1, true, netip.MustParseAddr("1.2.3.4"))
-+			mgr.record("tproxy", false, 2, true, netip.MustParseAddr("1.2.3.5"))
-+			mgr.record("tproxy", false, 1, false, netip.MustParseAddr("1.2.3.6"))
-+			mgr.record("tproxy", false, 1, true, netip.MustParseAddr("198.18.0.25"), netip.MustParseAddr("192.168.1.1"))
-+		}(g)
-+	}
-+	wg.Wait()
-+
-+	// Expect 1 (ip4) + 1 (ip6) + 8 (223.5.5.1..8) = 10 unique public elements synced!
-+	deadline = time.Now().Add(2 * time.Second)
-+	for time.Now().Before(deadline) {
-+		if mgr.snapshot().ElementsSynced >= 10 {
-+			break
-+		}
-+		time.Sleep(5 * time.Millisecond)
-+	}
-+
-+	st := mgr.snapshot()
-+	if st.ElementsSynced != 10 {
-+		t.Fatalf("expected 10 unique synced elements, got %+v", st)
-+	}
-+
-+	mu.Lock()
-+	batches := append([]decodedNFTSetBatch(nil), received...)
-+	mu.Unlock()
-+
-+	seenIPs := make(map[netip.Addr]string)
-+	for _, b := range batches {
-+		if b.table != "prism" {
-+			t.Fatalf("unexpected table %q", b.table)
-+		}
-+		for _, el := range b.elems {
-+			if !el.hasTimeout || !el.hasExpires || el.timeoutMS != nftSetElemTimeoutMS || el.expiresMS != nftSetElemTimeoutMS {
-+				t.Fatalf("element %s missing 30m timeout/expiration refresh attrs: %+v", el.ip, el)
-+			}
-+			wantSet := prismNFTDirectSetV4
-+			if el.ip.Is6() {
-+				wantSet = prismNFTDirectSetV6
-+			}
-+			if b.set != wantSet {
-+				t.Fatalf("element %s placed in wrong set %q (want %q)", el.ip, b.set, wantSet)
-+			}
-+			seenIPs[el.ip] = b.set
-+		}
-+	}
-+	if len(seenIPs) != 10 || seenIPs[ip4] != prismNFTDirectSetV4 || seenIPs[ip6] != prismNFTDirectSetV6 {
-+		t.Fatalf("unexpected synced IP map: %+v", seenIPs)
-+	}
-+
-+	// Phase 3: Simulate set full (-ENFILE) -> verify 15s backoff classification.
-+	if d := classifyNFTBackoff(syscall.ENFILE); d != directOffloadBackoffFull {
-+		t.Fatalf("expected 15s backoff for ENFILE, got %v", d)
-+	}
-+	if d := classifyNFTBackoff(syscall.ENOENT); d != directOffloadBackoffMissing {
-+		t.Fatalf("expected 2s backoff for ENOENT, got %v", d)
-+	}
-+}
-+
 +type stubFlowOutbound struct {
 +	outboundType string
 +	tag          string
@@ -3893,120 +3346,74 @@ index 0000000000000000000000000000000000000000..f893cfbd1daec07f4ccfae89ffd5db0b
 +func (r stubFlowRule) String() string                     { return r.desc }
 +
 +func TestDirectFlowTrackerFiltering(t *testing.T) {
-+	var (
-+		mu       sync.Mutex
-+		received []decodedNFTSetBatch
-+	)
-+	openMock := func() (nftBatchTransport, error) {
-+		c := nltest.Dial(func(req []netlink.Message) ([]netlink.Message, error) {
-+			parsed := decodeAndVerifyNFTBatch(t, req)
-+			mu.Lock()
-+			received = append(received, parsed)
-+			mu.Unlock()
-+			errBuf := make([]byte, 20)
-+			ackHdr := req[2].Header
-+			binary.NativeEndian.PutUint32(errBuf[4:8], ackHdr.Length)
-+			binary.NativeEndian.PutUint16(errBuf[8:10], uint16(ackHdr.Type))
-+			binary.NativeEndian.PutUint16(errBuf[10:12], uint16(ackHdr.Flags))
-+			binary.NativeEndian.PutUint32(errBuf[12:16], ackHdr.Sequence)
-+			binary.NativeEndian.PutUint32(errBuf[16:20], ackHdr.PID)
-+			return []netlink.Message{{
-+				Header: netlink.Header{Type: netlink.Error, Sequence: ackHdr.Sequence, PID: ackHdr.PID},
-+				Data:   errBuf,
-+			}}, nil
-+		})
-+		return &nltestBatchTransport{conn: c}, nil
-+	}
++	synctest.Test(t, func(t *testing.T) {
++		dev := &mockNPUDirectTransport{}
++		mgr := newDirectOffloadManager(true, directOffloadRefreshTTL, func() (npuBatchTransport, error) { return dev, nil })
++		defer mgr.stop()
 +
-+	mgr := newDirectOffloadManager(true, 15*time.Minute, openMock)
-+	defer func() {
-+		mgr.stop()
-+		<-mgr.doneCh
-+	}()
++		tracker := &directFlowTracker{mgr: mgr}
++		directOB := &stubFlowOutbound{outboundType: C.TypeDirect, tag: "DIRECT"}
++		otherOB := &stubFlowOutbound{outboundType: "other", tag: "OTHER"}
++		groupOB := &stubFlowOutbound{outboundType: C.TypeSelector, tag: "GROUP"}
 +
-+	tracker := &directFlowTracker{mgr: mgr}
-+	directOB := &stubFlowOutbound{outboundType: C.TypeDirect, tag: "DIRECT"}
-+	otherOB := &stubFlowOutbound{outboundType: "other", tag: "OTHER"}
-+	groupOB := &stubFlowOutbound{outboundType: C.TypeSelector, tag: "GROUP"}
++		c1, c2 := net.Pipe()
++		defer c1.Close()
++		defer c2.Close()
 +
-+	c1, c2 := net.Pipe()
-+	defer c1.Close()
-+	defer c2.Close()
++		ip1 := netip.MustParseAddr("17.253.144.10")
++		_ = tracker.RoutedConnection(context.Background(), c1, adapter.InboundContext{
++			InboundType:   C.TypeTProxy,
++			Destination:   M.SocksaddrFrom(ip1, 443),
++			RouteRule:     "ip_cidr=17.253.144.10",
++			OutboundChain: []adapter.Outbound{directOB},
++		}, directRoute(t, t.Context(), `{"ip_cidr":"17.253.144.10","outbound":"direct"}`), directOB)
 +
-+	ip1 := netip.MustParseAddr("17.253.144.10")
-+	_ = tracker.RoutedConnection(context.Background(), c1, adapter.InboundContext{
-+		InboundType:   C.TypeTProxy,
-+		Destination:   M.SocksaddrFrom(ip1, 443),
-+		RouteRule:     "ip_cidr=17.253.144.10",
-+		OutboundChain: []adapter.Outbound{directOB},
-+	}, directRoute(t, t.Context(), `{"ip_cidr":"17.253.144.10","outbound":"direct"}`), directOB)
++		ip2 := netip.MustParseAddr("2400:3200::1")
++		_ = tracker.RoutedFlow(context.Background(), adapter.InboundContext{
++			InboundType:   C.TypeTun,
++			Destination:   M.SocksaddrFrom(ip2, 0),
++			OutboundChain: []adapter.Outbound{directOB},
++		}, directRoute(t, t.Context(), `{"ip_cidr":"2400:3200::1","outbound":"direct"}`), directOB)
 +
-+	ip2 := netip.MustParseAddr("2400:3200::1")
-+	_ = tracker.RoutedFlow(context.Background(), adapter.InboundContext{
-+		InboundType:   C.TypeTun,
-+		Destination:   M.SocksaddrFrom(ip2, 0),
-+		OutboundChain: []adapter.Outbound{directOB},
-+	}, directRoute(t, t.Context(), `{"ip_cidr":"2400:3200::1","outbound":"direct"}`), directOB)
++		_ = tracker.RoutedConnection(context.Background(), c1, adapter.InboundContext{
++			InboundType:   C.TypeTProxy,
++			Destination:   M.SocksaddrFrom(netip.MustParseAddr("1.1.1.1"), 443),
++			OutboundChain: []adapter.Outbound{otherOB},
++		}, nil, otherOB)
 +
-+	_ = tracker.RoutedConnection(context.Background(), c1, adapter.InboundContext{
-+		InboundType:   C.TypeTProxy,
-+		Destination:   M.SocksaddrFrom(netip.MustParseAddr("1.1.1.1"), 443),
-+		OutboundChain: []adapter.Outbound{otherOB},
-+	}, nil, otherOB)
++		_ = tracker.RoutedConnection(context.Background(), c1, adapter.InboundContext{
++			InboundType:   C.TypeTProxy,
++			Destination:   M.SocksaddrFrom(netip.MustParseAddr("8.8.8.8"), 443),
++			OutboundChain: []adapter.Outbound{groupOB, directOB},
++		}, nil, groupOB)
 +
-+	_ = tracker.RoutedConnection(context.Background(), c1, adapter.InboundContext{
-+		InboundType:   C.TypeTProxy,
-+		Destination:   M.SocksaddrFrom(netip.MustParseAddr("8.8.8.8"), 443),
-+		OutboundChain: []adapter.Outbound{groupOB, directOB},
-+	}, nil, groupOB)
++		_ = tracker.RoutedConnection(context.Background(), c1, adapter.InboundContext{
++			InboundType:   C.TypeTProxy,
++			FakeIP:        true,
++			Destination:   M.SocksaddrFrom(netip.MustParseAddr("17.253.144.11"), 443),
++			OutboundChain: []adapter.Outbound{directOB},
++		}, nil, directOB)
 +
-+	_ = tracker.RoutedConnection(context.Background(), c1, adapter.InboundContext{
-+		InboundType:   C.TypeTProxy,
-+		FakeIP:        true,
-+		Destination:   M.SocksaddrFrom(netip.MustParseAddr("17.253.144.11"), 443),
-+		OutboundChain: []adapter.Outbound{directOB},
-+	}, nil, directOB)
++		_ = tracker.RoutedPacketConnection(context.Background(), nil, adapter.InboundContext{
++			InboundType:              C.TypeTun,
++			Destination:              M.SocksaddrFrom(netip.MustParseAddr("223.5.5.5"), 53),
++			RouteOriginalDestination: M.SocksaddrFrom(netip.MustParseAddr("223.6.6.6"), 53),
++			OutboundChain:            []adapter.Outbound{directOB},
++		}, nil, directOB)
 +
-+	_ = tracker.RoutedPacketConnection(context.Background(), nil, adapter.InboundContext{
-+		InboundType:              C.TypeTun,
-+		Destination:              M.SocksaddrFrom(netip.MustParseAddr("223.5.5.5"), 53),
-+		RouteOriginalDestination: M.SocksaddrFrom(netip.MustParseAddr("223.6.6.6"), 53),
-+		OutboundChain:            []adapter.Outbound{directOB},
-+	}, nil, directOB)
-+
-+	deadline := time.Now().Add(2 * time.Second)
-+	for time.Now().Before(deadline) {
-+		if mgr.snapshot().ElementsSynced >= 2 {
-+			break
-+		}
-+		time.Sleep(5 * time.Millisecond)
-+	}
-+	if st := mgr.snapshot(); st.ElementsSynced != 2 {
-+		t.Fatalf("expected 2 synced elements, got %+v", st)
-+	}
-+	mu.Lock()
-+	defer mu.Unlock()
-+	seen := make(map[netip.Addr]string)
-+	for _, b := range received {
-+		for _, el := range b.elems {
-+			seen[el.ip] = b.set
-+		}
-+	}
-+	if len(seen) != 2 || seen[ip1] != prismNFTDirectSetV4 || seen[ip2] != prismNFTDirectSetV6 {
-+		t.Fatalf("unexpected synced sets: %+v", seen)
-+	}
++		synctest.Wait()
++		require.Equal(t, uint64(2), mgr.snapshot().NPUSubmitted)
++		require.Equal(t, map[netip.Addr]uint16{ip1: npuDirectHTTimeoutSec, ip2: npuDirectHTTimeoutSec}, dev.pushed)
++	})
 +}
 +
 +type mockNPUDirectTransport struct {
-+	mu      sync.Mutex
 +	failErr error
 +	closed  bool
 +	pushed  map[netip.Addr]uint16
 +}
 +
 +func (m *mockNPUDirectTransport) PushDirectBatch(addrs []netip.Addr, ttlSec uint16) error {
-+	m.mu.Lock()
-+	defer m.mu.Unlock()
 +	if m.failErr != nil {
 +		return m.failErr
 +	}
@@ -4020,130 +3427,31 @@ index 0000000000000000000000000000000000000000..f893cfbd1daec07f4ccfae89ffd5db0b
 +}
 +
 +func (m *mockNPUDirectTransport) Close() error {
-+	m.mu.Lock()
 +	m.closed = true
-+	m.mu.Unlock()
 +	return nil
 +}
 +
-+func TestDirectOffloadDualWriteNPUAndNetlinkDecoupled(t *testing.T) {
-+	var (
-+		mu       sync.Mutex
-+		now      = time.Unix(1_700_100_000, 0)
-+		nftErr   int32
-+		received []decodedNFTSetBatch
-+		mockNPU  = &mockNPUDirectTransport{}
-+	)
-+
-+	openNFT := func() (nftBatchTransport, error) {
-+		c := nltest.Dial(func(req []netlink.Message) ([]netlink.Message, error) {
-+			parsed := decodeAndVerifyNFTBatch(t, req)
-+			mu.Lock()
-+			code := nftErr
-+			if code == 0 {
-+				received = append(received, parsed)
-+			}
-+			mu.Unlock()
-+			errBuf := make([]byte, 20)
-+			binary.NativeEndian.PutUint32(errBuf[0:4], uint32(code))
-+			ackHdr := req[2].Header
-+			if code < 0 {
-+				ackHdr = req[1].Header
-+			}
-+			binary.NativeEndian.PutUint32(errBuf[4:8], ackHdr.Length)
-+			binary.NativeEndian.PutUint16(errBuf[8:10], uint16(ackHdr.Type))
-+			binary.NativeEndian.PutUint16(errBuf[10:12], uint16(ackHdr.Flags))
-+			binary.NativeEndian.PutUint32(errBuf[12:16], ackHdr.Sequence)
-+			binary.NativeEndian.PutUint32(errBuf[16:20], ackHdr.PID)
-+			return []netlink.Message{{
-+				Header: netlink.Header{Type: netlink.Error, Sequence: ackHdr.Sequence, PID: ackHdr.PID},
-+				Data:   errBuf,
-+			}}, nil
-+		})
-+		return &nltestBatchTransport{conn: c}, nil
-+	}
-+	openNPU := func() (npuBatchTransport, error) {
-+		return mockNPU, nil
-+	}
-+
-+	mgr := newDualDirectOffloadManager(true, 15*time.Minute, openNFT, openNPU)
-+	mgr.nowFn = func() time.Time {
-+		mu.Lock()
-+		defer mu.Unlock()
-+		return now
-+	}
-+	defer func() {
-+		mgr.stop()
-+		<-mgr.doneCh
-+	}()
-+
-+	ip4 := netip.MustParseAddr("119.29.29.29")
-+	ip6 := netip.MustParseAddr("240e:97c:2f:1::1")
-+
-+	// Phase 1: NPU returns ENODEV (non-ZTE host or module absent) -> Netlink MUST still succeed!
-+	mockNPU.mu.Lock()
-+	mockNPU.failErr = syscall.ENODEV
-+	mockNPU.mu.Unlock()
-+
-+	mgr.record("tun", false, 1, true, ip4)
-+	deadline := time.Now().Add(2 * time.Second)
-+	for time.Now().Before(deadline) {
-+		if mgr.snapshot().ElementsSynced >= 1 {
-+			break
++func TestDirectOffloadBoundedBatch(t *testing.T) {
++	synctest.Test(t, func(t *testing.T) {
++		dev := &mockNPUDirectTransport{}
++		m := newDirectOffloadManager(true, directOffloadRefreshTTL, func() (npuBatchTransport, error) { return dev, nil })
++		for i := 0; i < directOffloadBatchMaxElems+1; i++ {
++			m.queue <- makeDirectIPKey(netip.AddrFrom4([4]byte{11, 0, 0, byte(i + 1)}))
 +		}
-+		time.Sleep(5 * time.Millisecond)
-+	}
-+	st := mgr.snapshot()
-+	if st.ElementsSynced != 1 || st.NPUIoctlErrors != 1 {
-+		t.Fatalf("expected Netlink=1 despite NPU ENODEV=1, got %+v", st)
-+	}
-+
-+	// Phase 2: Advance past 2s NPU backoff, NPU becomes ready, and Netlink temporarily fails (-ENOENT).
-+	mu.Lock()
-+	now = now.Add(3 * time.Second)
-+	nftErr = -int32(syscall.ENOENT)
-+	mu.Unlock()
-+	mockNPU.mu.Lock()
-+	mockNPU.failErr = nil
-+	mockNPU.mu.Unlock()
-+
-+	mgr.record("tun", false, 1, true, ip6)
-+	deadline = time.Now().Add(2 * time.Second)
-+	for time.Now().Before(deadline) {
-+		if mgr.snapshot().NPUSubmitted >= 1 && mgr.snapshot().NetlinkErrors >= 1 {
-+			break
-+		}
-+		time.Sleep(5 * time.Millisecond)
-+	}
-+
-+	// Phase 3: Advance past 2s Netlink backoff, Netlink recovers -> ip6 self-heals into both channels!
-+	mu.Lock()
-+	now = now.Add(3 * time.Second)
-+	nftErr = 0
-+	mu.Unlock()
-+
-+	mgr.record("tun", false, 1, true, ip6)
-+	deadline = time.Now().Add(2 * time.Second)
-+	for time.Now().Before(deadline) {
-+		if mgr.snapshot().ElementsSynced >= 2 {
-+			break
-+		}
-+		time.Sleep(5 * time.Millisecond)
-+	}
-+
-+	mockNPU.mu.Lock()
-+	ttl6 := mockNPU.pushed[ip6]
-+	mockNPU.mu.Unlock()
-+	if ttl6 != npuDirectHTTimeoutSec {
-+		t.Fatalf("expected submitted NPU TTL=%ds for %s, got %d", npuDirectHTTimeoutSec, ip6, ttl6)
-+	}
++		m.ensureWorkerStarted()
++		synctest.Wait()
++		m.stop()
++		<-m.doneCh
++		require.True(t, dev.closed)
++		require.Len(t, dev.pushed, directOffloadBatchMaxElems+1)
++		require.Equal(t, uint64(2), m.snapshot().NPUBatchesSent)
++	})
 +}
 +
 +func TestNativeNPUReportsSubmissions(t *testing.T) {
-+	t.Setenv("SINGBOX_NO_PRISM_NFT", "1")
 +	synctest.Test(t, func(t *testing.T) {
 +		dev := &mockNPUDirectTransport{}
-+		m := newDualDirectOffloadManager(true, directOffloadRefreshTTL, nil, func() (npuBatchTransport, error) { return dev, nil })
++		m := newDirectOffloadManager(true, directOffloadRefreshTTL, func() (npuBatchTransport, error) { return dev, nil })
 +		defer m.stop()
 +		ip := netip.MustParseAddr("8.8.8.8")
 +		m.record("tun", false, 1, true, ip, netip.MustParseAddr("2606:4700:4700::1111"))
@@ -4159,17 +3467,18 @@ index 0000000000000000000000000000000000000000..f893cfbd1daec07f4ccfae89ffd5db0b
 +		require.Equal(t, 0.0, fields["npu_elements_synced"])
 +		require.Equal(t, 3.0, fields["npu_elements_submitted"])
 +		require.Equal(t, 0.0, fields["elements_synced"])
++		require.Equal(t, 0.0, fields["netlink_errors"])
++		require.Equal(t, 0.0, fields["batches_sent"])
 +	})
 +}
 +
 +func TestNativeNPURetry(t *testing.T) {
-+	t.Setenv("SINGBOX_NO_PRISM_NFT", "1")
 +	for _, failure := range []string{"open", "submit"} {
 +		t.Run(failure, func(t *testing.T) {
 +			synctest.Test(t, func(t *testing.T) {
 +				dev := &mockNPUDirectTransport{}
 +				attempts := 0
-+				m := newDualDirectOffloadManager(true, directOffloadRefreshTTL, nil, func() (npuBatchTransport, error) {
++				m := newDirectOffloadManager(true, directOffloadRefreshTTL, func() (npuBatchTransport, error) {
 +					attempts++
 +					if attempts == 1 {
 +						if failure == "open" {
@@ -4189,6 +3498,7 @@ index 0000000000000000000000000000000000000000..f893cfbd1daec07f4ccfae89ffd5db0b
 +				m.record("tun", false, 1, true, ip6)
 +				synctest.Wait()
 +				require.Equal(t, 1, attempts)
++				require.Equal(t, uint64(1), m.snapshot().BackoffSkips)
 +				time.Sleep(2 * time.Second)
 +				m.record("tun", false, 1, true, ip4, ip6)
 +				synctest.Wait()
@@ -4203,10 +3513,10 @@ index 0000000000000000000000000000000000000000..f893cfbd1daec07f4ccfae89ffd5db0b
 +}
 diff --git a/common/zxsec/direct_scope_test.go b/common/zxsec/direct_scope_test.go
 new file mode 100644
-index 0000000000000000000000000000000000000000..3686af092219fb34f8efdad30acdd20cf175c156
+index 0000000000000000000000000000000000000000..5887b1590f7bba12f095d8c0e3aa52a13dedd8be
 --- /dev/null
 +++ b/common/zxsec/direct_scope_test.go
-@@ -0,0 +1,110 @@
+@@ -0,0 +1,109 @@
 +// SPDX-License-Identifier: MIT
 +package zxsec
 +
@@ -4234,7 +3544,6 @@ index 0000000000000000000000000000000000000000..3686af092219fb34f8efdad30acdd20c
 +}
 +
 +func TestDirectFlowRuleSetScope(t *testing.T) {
-+	t.Setenv("SINGBOX_NO_PRISM_NFT", "1")
 +	t.Setenv("SINGBOX_NO_DIRECT_OFFLOAD", "")
 +	t.Setenv("PRISM_NO_DIRECT_OFFLOAD", "")
 +	const bySource = `{"rule_set":"clients","rule_set_ip_cidr_match_source":true,"outbound":"direct"}`
@@ -4272,7 +3581,7 @@ index 0000000000000000000000000000000000000000..3686af092219fb34f8efdad30acdd20c
 +			first := directRoute(t, ctx, tc.route)
 +			fallback := directRoute(t, ctx, `{"ip_cidr":"1.1.1.1","outbound":"`+tc.fallback+`"}`)
 +
-+			mgr := newDualDirectOffloadManager(true, directOffloadRefreshTTL, nil, func() (npuBatchTransport, error) {
++			mgr := newDirectOffloadManager(true, directOffloadRefreshTTL, func() (npuBatchTransport, error) {
 +				return &mockNPUDirectTransport{}, nil
 +			})
 +			mgr.ensureWorkerStarted()
@@ -4319,7 +3628,7 @@ index 0000000000000000000000000000000000000000..3686af092219fb34f8efdad30acdd20c
 +}
 diff --git a/common/zxsec/direct_tracker.go b/common/zxsec/direct_tracker.go
 new file mode 100644
-index 0000000000000000000000000000000000000000..9091f11501cafbec10dd0b8d63501aee8cb0beb4
+index 0000000000000000000000000000000000000000..9df9a16ef359b8dffca0facb6f95624da3611a11
 --- /dev/null
 +++ b/common/zxsec/direct_tracker.go
 @@ -0,0 +1,64 @@
@@ -4345,7 +3654,7 @@ index 0000000000000000000000000000000000000000..9091f11501cafbec10dd0b8d63501aee
 +}
 +
 +// NewDirectFlowTracker returns an adapter.ConnectionTracker that records
-+// eligible public direct real-IP destinations for nftables dynamic flowtable offload.
++// eligible public direct real-IP destinations for NPU direct offload.
 +func NewDirectFlowTracker() adapter.ConnectionTracker {
 +	return &directFlowTracker{mgr: defaultDirectOffload}
 +}
@@ -5232,7 +4541,7 @@ index 0000000000000000000000000000000000000000..82de799115053ab8bed8cfd833caf546
 +}
 diff --git a/common/zxsec/state.go b/common/zxsec/state.go
 new file mode 100644
-index 0000000000000000000000000000000000000000..822fab760cb0e8d3517c6a941b90619d1bb16561
+index 0000000000000000000000000000000000000000..e6a85f36907901fb2c8b5f6e2bf8e82c0dab23b7
 --- /dev/null
 +++ b/common/zxsec/state.go
 @@ -0,0 +1,200 @@
@@ -5378,7 +4687,7 @@ index 0000000000000000000000000000000000000000..822fab760cb0e8d3517c6a941b90619d
 +		_ = syncNPUTunDevice("dev=" + tunDevice)
 +	}
 +	log.Debug(fmt.Sprintf(
-+		"[ZXSEC] config applied: tun_enabled=%v tun_dev=%q active_hw_sessions=%d allocated=%d released=%d enospc=%d tls_ok=%d(gcm=%d,cbc=%d) ktls_tx=%d ktls_rx=%d ktls_fb=%d key_updates=%d vision_rel=%d/%d direct_synced=%d",
++		"[ZXSEC] config applied: tun_enabled=%v tun_dev=%q active_hw_sessions=%d allocated=%d released=%d enospc=%d tls_ok=%d(gcm=%d,cbc=%d) ktls_tx=%d ktls_rx=%d ktls_fb=%d key_updates=%d vision_rel=%d/%d direct_submitted=%d",
 +		tunEnabled,
 +		tunDevice,
 +		st.ActiveSessions,
@@ -5394,7 +4703,7 @@ index 0000000000000000000000000000000000000000..822fab760cb0e8d3517c6a941b90619d
 +		tlsSt.KeyUpdateReupgrades,
 +		tlsSt.VisionDirectTXReleases,
 +		tlsSt.VisionDirectRXReleases,
-+		dirSt.ElementsSynced,
++		dirSt.NPUSubmitted,
 +	))
 +}
 +

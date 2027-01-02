@@ -1,6 +1,6 @@
 # 中兴 ZXHN G7615AV5 的 ZWRT 固件与 sing-box
 
-这份固件只适用于**带 Wi-Fi 的 ZXHN G7615AV5**（ZX279133）。固件内置针对这款芯片定制的 ARM64 版 sing-box、离线 Dashboard 和 LuCI 固件更新页。全新安装后可以先当普通路由器用，配置好自己的节点和规则后再启用代理。
+这份固件只适用于**带 Wi-Fi 的 ZXHN G7615AV5**（ZX279133）。固件内置针对这款芯片定制的 ARM64 版 sing-box 和离线 Dashboard。全新安装后可以先当普通路由器用，配置好自己的节点和规则后再启用代理。
 
 **原厂系统不能按下面的步骤直接升级。** 如果设备仍在运行原厂系统，或你不确定引导方式和分区布局，先查阅 [ZWRT 的 G7615AV5 首刷与恢复指南](https://github.com/fxfall/ZWRT/blob/f22099acd62d6c5f49d6ad6ffd9b17e37de28762/docs/flashing/ttl-flash-g7615av5.md)。不要套用其他型号的分区参数。
 
@@ -29,7 +29,7 @@ grep '  sysupgrade\.bin$' SHA256SUMS | sha256sum -c -
 
 升级前把配置、节点和规则备份到电脑，准备好上一个可用固件和恢复方法。在设备上运行 `cat /tmp/sysinfo/board_name`，结果应为 `zte,g7615av5`。还要核对机身型号、硬件版本和分区布局。刷写和重启期间保持供电。
 
-### 从旧项目迁移或手动上传
+### 手动上传升级镜像
 
 从 `trouvai11e/zwrt-g7615av5-build` 首次迁移时，建议全新安装。**取消保留配置会清除原有设置。** 提前记下需要重新安装的软件包。
 
@@ -38,15 +38,15 @@ grep '  sysupgrade\.bin$' SHA256SUMS | sha256sum -c -
 3. 等设备重启，让电脑重新获取 IP 地址。全新安装后手动打开 `http://192.168.10.1`，即使旧页面仍在等待重连。
 4. 按[首次联网](#首次联网)设置管理密码和网络。只迁移需要的设置，避免整包恢复旧备份带回旧的网络、DNS 和 Prism 启动配置。
 
-### 用本项目的在线更新
+### 从带 Prism 的版本升级
 
-在 LuCI 的「固件更新」页检查新版本。[更新器](patches/zwrt/0002-fwupdate.patch)默认每天自动检查，只提示可用更新。它从本仓最近 100 条发布中选取符合条件且 Run ID 最大的完整正式版。即使 ZWRT 修订号相同，也可能收到更新提示。
+新版只用 `sb-native` 管理代理，取消了 Prism 和专用固件更新页。请从本仓 Releases 下载升级包，按上面的步骤手动升级。旧版的 Prism 订阅和分流规则不会自动转换。
 
-安装窗口默认勾选「保留配置」。**点「下载并安装」前先确认备份和保留选项。** 设备会下载镜像，复核发布记录、文件大小和 SHA-256，运行 `sysupgrade --test`。检查通过后直接刷写并重启，不会再弹出一次确认。
+选择保留配置时，请先单独备份网络设置、Prism 配置和 `/etc/sb-data/`。本项目不主动清理旧数据。升级前请核对已有的 `profile.json`，有效的原生配置可能在重启后自动接管流量。若尚未准备好原生配置，先将它移出启动路径并妥善保存。
 
 ## 首次联网
 
-下表适用于全新安装的正式固件。救援镜像沿用上游网络设置。保留配置升级后，先尝试原管理地址。只有[启动脚本](files/etc/uci-defaults/98-g7615-firstboot)读到旧配置中的 `zte_onu_net_init=1` 时，才会跳过本项目的[网络、主机名和主题初始化](files/etc/uci-defaults/99-zz-g7615)。
+下表适用于全新安装的正式固件。救援镜像沿用上游有线网络设置，不含代理与面板。两种镜像新建的双频 Wi-Fi 都默认关闭。保留配置升级后，先尝试原管理地址。只有[启动脚本](files/etc/uci-defaults/98-g7615-firstboot)读到旧配置中的 `zte_onu_net_init=1` 时，才会跳过本项目的[网络、主机名和主题初始化](files/etc/uci-defaults/99-zz-g7615)。
 
 | 项目 | 全新安装的设置 |
 | --- | --- |
@@ -54,7 +54,7 @@ grep '  sysupgrade\.bin$' SHA256SUMS | sha256sum -c -
 | 下联 | LAN2、LAN3、LAN4，网关 `192.168.10.1/24`，提供 DHCPv4 |
 | 上联 | LAN1 用作 WAN，通过 DHCP 获取 IPv4 地址。上游网段需与 `192.168.10.0/24` 错开。 |
 | IPv6 | 默认不配置 WAN6，LAN 关闭 RA、DHCPv6 和 NDP 代理。 |
-| [无线网络](patches/zwrt/0003-wireless.patch) | `ZWRT-2.4G` 和 `ZWRT-5G` 默认关闭，预选 WPA2-PSK，未设置无线密码。 |
+| [无线网络](common-files/lib/wifi/g7615.sh) | `ZWRT-2.4G` 和 `ZWRT-5G` 默认关闭，预选 WPA2-PSK，未设置无线密码。 |
 
 1. 保持有线直连，用 `root` 登录 LuCI，在「系统 → 管理权」设置管理密码。
 2. 在「网络 → 无线」编辑需要的频段。先设置无线密码，保存并应用，再手动启用该频段。
@@ -66,7 +66,7 @@ grep '  sysupgrade\.bin$' SHA256SUMS | sha256sum -c -
 
 固件不含私人节点。开机时，如果 `/etc/sb-data/profile.json` 缺失或为空，[原生服务 `sb-native`](files/etc/init.d/sb-native) 就跳过代理启动。离线面板随固件安装，服务启动后才能通过浏览器访问。
 
-1. 停止 Prism 并关闭它的启用开关。固件默认禁用 Prism 自启，但升级保留的旧配置仍可能启用它。两套服务不能同时运行。
+1. 确认没有其他透明代理服务接管流量。使用原生 sing-box JSON 配置，先核对 DNS、直连和代理规则。
 2. 如果 `/etc/sb-data/` 不存在，先创建目录并限制访问权限。将自己的配置保存到 `/etc/sb-data/profile.json`，备齐引用的本地规则文件。为 TUN 显式设置未占用的 `iproute2_table_index`，避开 `0`、`2022` 和 `2023`。
 3. 在 `services` 中配置 `type` 为 `api` 的服务。`listen` 填当前 LAN 地址，`listen_port` 填 `9095`。设置独立的 `secret`，不能留空或只填空白字符。将 `dashboard.enabled` 设为 `true`，`dashboard.path` 设为 `/usr/share/sing-box-dashboard`，不配置远程下载。
 4. 若改过 LAN 地址，同步修改 [9095 端口访问规则](files/etc/nftables.d/70-sb-dashboard.nft)中的源网段和目标地址，重载防火墙。保留有线管理连接，在设备上检查配置和防火墙。
@@ -84,7 +84,7 @@ nft list chain inet fw4 sb_dashboard_guard
 
 | 现象 | 先检查什么 |
 | --- | --- |
-| 服务未启动 | 运行 `logread -e sb-native`。按日志核对 Prism 状态、TUN 路由表、API 密钥和本地规则文件。 |
+| 服务未启动 | 运行 `logread -e sb-native`。按日志核对 TUN 路由表、API 密钥和本地规则文件。 |
 | 面板打不开 | 对照 LAN 地址检查 API 监听和防火墙规则。保护链只限制访问，不会主动开放端口。 |
 | 启用代理后无法联网 | 通过本地管理连接运行 `/etc/init.d/sb-native stop`，检查客户端 DNS 和路由是否恢复。 |
 
@@ -106,7 +106,7 @@ nft list chain inet fw4 sb_dashboard_guard
 
 ## 自行构建
 
-本仓只构建 `zte/zx279133/zte_g7615av5`。在 Ubuntu 24.04 x86_64 主机上，用普通用户将仓库克隆到区分大小写的文件系统。先准备 Git、sudo 和 rustup。[依赖脚本](ci/host.sh)会通过 apt 安装软件包。在仓库根目录按需选择一组命令。
+本仓只构建 `zte/zx279133/zte_g7615av5`。补丁只用于 sing-box。构建器通过设备配置和新增文件集成服务，保持 ZWRT 上游源码不变。在 Ubuntu 24.04 x86_64 主机上，用普通用户将仓库克隆到区分大小写的文件系统。先准备 Git、sudo 和 rustup。[依赖脚本](ci/host.sh)会通过 apt 安装软件包。在仓库根目录按需选择一组命令。
 
 | 目标 | 安装依赖 | 构建 |
 | --- | --- | --- |

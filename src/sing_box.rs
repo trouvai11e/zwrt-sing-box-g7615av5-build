@@ -26,6 +26,27 @@ fn gzip(src: &Path, dst: &Path, extract: bool) -> Result<()> {
     ensure!(status.success() && dst.metadata()?.len() > 0, "gzip failed");
     Ok(())
 }
+fn apply_patches(src: &Path) -> Result<()> {
+    let folder = "patches/sing-box";
+    let mut entries = fs::read_dir(folder)?.collect::<std::io::Result<Vec<_>>>()?;
+    entries.sort_by_key(|e| e.file_name());
+    ensure!(!entries.is_empty(), "missing patches: {folder}");
+    for entry in entries {
+        ensure!(
+            entry.file_type()?.is_file() && entry.path().extension().is_some_and(|s| s == "patch"),
+            "unexpected patch entry"
+        );
+        execute(
+            Command::new("git")
+                .current_dir(src)
+                .args(["apply", "--index", "--whitespace=nowarn"])
+                .arg(entry.path().canonicalize()?),
+            &format!("apply {}", entry.file_name().display()),
+        )?;
+    }
+    Ok(())
+}
+
 pub(crate) fn prepare(
     tmp: &Path,
     out: &Path,
@@ -81,7 +102,8 @@ pub(crate) fn prepare(
             )? == v.zig.version,
             "Zig version mismatch"
         );
-        get(&v.sing_box.source, &src, Some("patches/sing-box"))?;
+        get(&v.sing_box.source, &src)?;
+        apply_patches(&src)?;
         ensure!(
             format!(
                 "{},with_musl",

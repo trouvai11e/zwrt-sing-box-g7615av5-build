@@ -44,7 +44,7 @@ function upstream(path, selector) {
 function priority(subject) {
     if (/G7615AV5/i.test(subject)) return 0;
     if (/ZX279133/i.test(subject)) return 1;
-    if (/\b(nnp|mt76|wed|hostapd|prism|sqm|pon|fttr)\b/i.test(subject)) return 2;
+    if (/\b(nnp|mt76|wed|hostapd|sqm|pon|fttr)\b/i.test(subject)) return 2;
     return 3;
 }
 
