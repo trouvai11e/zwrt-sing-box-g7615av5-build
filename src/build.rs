@@ -196,22 +196,22 @@ fn valid_revision(rev: &str, commit: &str) -> bool {
         })
 }
 
-pub(crate) fn setup_tools(v: &Versions, tmp: &Path) -> Result<PathBuf> {
-    let go = format!("go{}.linux-amd64.tar.gz", v.go.version);
-    let zig = format!("zig-x86_64-linux-{}", v.zig.version);
+pub(crate) fn setup_tools(go: &Tool, zig: Option<&Tool>, tmp: &Path) -> Result<PathBuf> {
     let dest = tmp.join("tools");
     fs::create_dir_all(&dest)?;
-    for (name, url, sha) in [
-        (go.clone(), format!("https://go.dev/dl/{go}"), &v.go.sha256),
-        (
-            format!("{zig}.tar.xz"),
-            format!(
-                "https://ziglang.org/download/{}/{zig}.tar.xz",
-                v.zig.version
-            ),
-            &v.zig.sha256,
-        ),
-    ] {
+    let mut paths = vec![dest.join("go/bin")];
+    let name = format!("go{}.linux-amd64.tar.gz", go.version);
+    let mut tools = vec![(format!("https://go.dev/dl/{name}"), name, &go.sha256)];
+    if let Some(zig) = zig {
+        let dir = format!("zig-x86_64-linux-{}", zig.version);
+        paths.push(dest.join(&dir));
+        tools.push((
+            format!("https://ziglang.org/download/{}/{dir}.tar.xz", zig.version),
+            format!("{dir}.tar.xz"),
+            &zig.sha256,
+        ));
+    }
+    for (url, name, sha) in tools {
         let archive = Path::new("tmp").join(&name);
         if !archive.exists() {
             let pending = tmp.join(&name);
@@ -241,7 +241,6 @@ pub(crate) fn setup_tools(v: &Versions, tmp: &Path) -> Result<PathBuf> {
             "extract toolchain",
         )?;
     }
-    let mut paths = vec![dest.join("go/bin"), dest.join(zig)];
     paths.extend(env::split_paths(
         &env::var_os("PATH").context("missing PATH")?,
     ));
