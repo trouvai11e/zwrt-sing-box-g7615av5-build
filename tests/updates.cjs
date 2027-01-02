@@ -2,7 +2,8 @@
 
 const assert = require('node:assert/strict');
 const { test } = require('node:test');
-const { readFileSync } = require('node:fs');
+const { spawnSync } = require('node:child_process');
+const { readFileSync, mkdtempSync, mkdirSync, rmSync, writeFileSync } = require('node:fs');
 const { repo, upgrade } = require('../ci/candidate.cjs');
 const { proposal, available, open } = require('../ci/updates.cjs');
 
@@ -124,4 +125,44 @@ test('refuse stale main and changes to a prepared branch', () => {
     state.branchHead = base;
     assert.throws(submit, /branch moved/);
     assert.ok(!state.writes.includes('/pulls'));
+});
+
+test('recheck the discovered target and ZWRT ancestry before opening a PR', t => {
+    mkdirSync('tmp', { recursive: true });
+    const bin = mkdtempSync(process.cwd() + '/tmp/upstream-');
+    t.after(() => rmSync(bin, { recursive: true }));
+    writeFileSync(bin + '/git', `#!/bin/sh
+case "$1" in
+    rev-parse) echo "$GITHUB_SHA" ;;
+    show) printf '%s' "$LOCK" ;;
+    ls-remote)
+        if [ "$COMPONENT" = zwrt ]; then
+            printf 'ref: refs/heads/main\\tHEAD\\n%s\\tHEAD\\n' "$TIP"
+        else
+            printf '%s\\trefs/tags/v1.10.0\\n' "$TIP"
+        fi ;;
+    *) exit 1 ;;
+esac`, { mode: 0o755 });
+    writeFileSync(bin + '/gh', `#!/bin/sh
+case "$2" in
+    repos/SagerNet/sing-box/releases/latest) echo '{"tag_name":"v1.10.0","prerelease":false,"draft":false}' ;;
+    repos/fxfall/ZWRT/compare/*) echo "$HISTORY" ;;
+    */git/ref/heads/main) printf '{"object":{"sha":"%s"}}' "$GITHUB_SHA" ;;
+    */pulls\\?state=open*) printf '[{"number":7,"head":{"repo":{"full_name":"%s"},"ref":"upgrade/%s-test"}}]' "$GITHUB_REPOSITORY" "$COMPONENT" ;;
+    *) exit 1 ;;
+esac`, { mode: 0o755 });
+    for (const component of ['sing-box', 'zwrt']) {
+        const planned = component === 'sing-box' ? target : { commit: '5'.repeat(40) };
+        const env = {
+            PATH: bin, GITHUB_SHA: base, GITHUB_REPOSITORY: repo,
+            GITHUB_REF: 'refs/heads/main', GITHUB_EVENT_NAME: 'schedule', GITHUB_RUN_ATTEMPT: '1',
+            GITHUB_STEP_SUMMARY: bin + '/summary', COMPONENT: component, LOCK: lock,
+            TARGET: JSON.stringify(planned), TIP: planned.commit, HISTORY: 'ahead',
+        };
+        const run = overrides => spawnSync(process.execPath, ['ci/updates.cjs', 'open'], { env: { ...env, ...overrides } });
+        assert.equal(run().status, 0);
+        assert.notEqual(run({ TIP: head }).status, 0, component + ' target moved');
+        assert.notEqual(run({ GITHUB_RUN_ATTEMPT: '2' }).status, 0, 'repeated proposal');
+        if (component === 'zwrt') assert.notEqual(run({ HISTORY: 'diverged' }).status, 0, 'divergence');
+    }
 });
