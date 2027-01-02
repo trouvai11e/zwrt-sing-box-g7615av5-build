@@ -1,6 +1,7 @@
 'use strict';
 
 const fs = require('node:fs');
+const { isAbsolute } = require('node:path');
 const { execFileSync, spawn } = require('node:child_process');
 const { once } = require('node:events');
 
@@ -38,10 +39,16 @@ function summary(line) {
     fs.appendFileSync(process.env.GITHUB_STEP_SUMMARY, line + '\n');
 }
 
+function hasMount(dir, table) {
+    return table.split('\n').some(row => {
+        const path = row.split(' ')[4]?.replace(/\\([0-7]{3})/g, (_, octal) => String.fromCharCode(parseInt(octal, 8)));
+        return path === dir || path?.startsWith(dir + '/');
+    });
+}
+
 function removeTool(dir) {
     if (!fs.existsSync(dir) || fs.realpathSync(dir) !== dir || !fs.statSync(dir).isDirectory()) return;
-    const mounts = fs.readFileSync('/proc/self/mountinfo', 'utf8').split('\n').map(row => row.split(' ')[4]);
-    if (mounts.some(path => path === dir || path?.startsWith(dir + '/'))) return;
+    if (hasMount(dir, fs.readFileSync('/proc/self/mountinfo', 'utf8'))) return;
     const before = freeDisk();
     execFileSync('sudo', ['rm', '-rf', '--one-file-system', '--', dir], { stdio: 'inherit' });
     summary(`Reclaimed ${freeDisk() - before} MiB from ${dir}`);
@@ -53,7 +60,7 @@ function sample(stage) {
         .matchAll(/^(MemTotal|MemAvailable|SwapTotal|SwapFree):\s+(\d+)/gm)].map(m => [m[1], Number(m[2])]));
     const disk = freeDisk();
     const ram = Math.floor((mem.MemTotal - mem.MemAvailable) / 1024);
-    const swap = Math.floor((mem.SwapTotal - mem.SwapFree) / 1024);
+    const swap = mem.SwapTotal == null || mem.SwapFree == null ? 0 : Math.floor((mem.SwapTotal - mem.SwapFree) / 1024);
     const time = new Date().toISOString().slice(11, 19);
     const workspace = stage === 'Build' ? null : parseInt(execFileSync('du', ['-sm', '.'], { encoding: 'utf8' }), 10);
     fs.appendFileSync(stats, JSON.stringify({ stage, time, disk, ram, swap, workspace }) + '\n');
@@ -116,8 +123,12 @@ async function build() {
     }
 }
 
-module.exports = { reclaim, requireSpace, pressure };
+module.exports = { reclaim, requireSpace, pressure, hasMount };
 if (require.main === module) {
+    const temp = process.env.RUNNER_TEMP;
+    if (!temp || !isAbsolute(temp) || !fs.statSync(temp, { throwIfNoEntry: false })?.isDirectory()) {
+        throw new Error('RUNNER_TEMP must be an existing absolute directory');
+    }
     switch (process.argv[2]) {
     case 'sample': sample(process.argv[3]); break;
     case 'prepare': reclaim(process.env, freeDisk, removeTool); sample('Before cache'); break;
