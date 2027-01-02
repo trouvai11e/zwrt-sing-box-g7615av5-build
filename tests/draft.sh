@@ -1,36 +1,16 @@
 #!/usr/bin/env bash
-# Use local Git history and a fake GitHub API. No token or network required.
 set -euo pipefail
 root=$(pwd)
 mkdir -p tmp
 work=$(mktemp -d "$root/tmp/draft.XXXXXXXX")
 trap 'rm -rf -- "$work"' EXIT
-export GITHUB_RUN_ID=123 GITHUB_RUN_NUMBER=7 GITHUB_REPOSITORY=trouvai11e/zwrt-sing-box-g7615av5-build
-unset GH_TOKEN GITHUB_TOKEN PUBLISH
+export GITHUB_RUN_ID=123 GITHUB_REPOSITORY=trouvai11e/zwrt-sing-box-g7615av5-build
+unset GH_TOKEN GITHUB_TOKEN PUBLISH ZWRT_SUMMARY SING_BOX_SUMMARY FAIL_COMPARE
 git init -q -b main "$work/source"
 cd "$work/source"
 git config user.name Fixture
 git config user.email test@example.invalid
-commit() { git commit --no-gpg-sign -q --allow-empty -m "$1"; }
-commit 'docs: 上一版本'
-git tag g7615av5-full-80
-git switch -qc legacy-candidate
-echo candidate > candidate
-git add candidate
-commit 'chore: 上一正式版候选'
-git tag g7615av5-full-83
-git switch -q main
-git merge --no-ff -qm 'chore: 合并已发布的候选' legacy-candidate
-legacy_merge=$(git rev-parse HEAD)
-git switch -qc different-candidate
-commit 'chore: 带不同主线内容的候选'
-git tag g7615av5-full-84
-git switch -q main
-echo main > main
-git add main
-commit 'fix: 主线额外变更'
-git merge --no-ff -qm 'chore: 合并含额外变更的候选' different-candidate
-commit 'fix: 修复无线初始化'
+git commit --no-gpg-sign -q --allow-empty -m 'docs: local build change'
 GITHUB_SHA=$(git rev-parse HEAD)
 export GITHUB_SHA
 cat > "$work/gh" <<'MOCK'
@@ -39,18 +19,35 @@ set -euo pipefail
 if [[ $1 == release ]]; then
   [[ $2 == download && $3 == g7615av5-full-* && $4 == --pattern && $5 == build-info.json ]]
   [[ $6 == -O && $7 == - && $8 == --repo && $9 == "$GITHUB_REPOSITORY" ]]
-  [[ $3 != g7615av5-full-85 ]] || exit 1
+  case "$3" in
+    g7615av5-full-80|g7615av5-full-95) ;;
+    g7615av5-full-90) cat build-info.json; exit ;;
+    *) exit 1 ;;
+  esac
   jq -n --arg prior "$3" '
-    {mode:"full",target:"zte_g7615av5",versions:{
+    {mode:"full",target:"zte_g7615av5",zwrt_revision:"r41-bbbbbbbbbb",versions:{
       sing_box:{commit:("a"*40),version:"2.5.16"},
       zwrt:{commit:(if $prior=="g7615av5-full-95" then "](malformed)" else "b"*40 end)}}}'
   exit
 fi
 [[ $1 == api ]]
 shift
-db=$FAKE_DB
+db=${FAKE_DB:-}
 url="repos/$GITHUB_REPOSITORY/releases"
 case "$1" in
+  repos/fxfall/ZWRT/compare/*)
+    [[ $1 =~ /b{40}\.\.\.d{40}$ && $2 == --jq && ${FAIL_COMPARE:-} != zwrt ]]
+    echo '["fix G7615AV5 LED","wireless 1","wireless 2","wireless 3","wireless 4",
+           "wireless 5","wireless 6","wireless 7","wireless 8","fix ZX279133 clock"]' ;;
+  repos/SagerNet/sing-box/compare/*)
+    [[ $1 =~ /a{40}\.\.\.c{40}$ && $2 == --jq ]]
+    printf '%s\n' '["fix: `dns` cache\nignored details"]' ;;
+  repos/fxfall/ZWRT/commits/*)
+    [[ $1 =~ /d{40}$ && $2 == --jq ]]
+    echo '["initial firmware support"]' ;;
+  repos/SagerNet/sing-box/releases/tags/v2.5.17)
+    [[ $2 == --jq ]]
+    echo '- Official resolver update' ;;
   "$url?per_page=100&page=1")
     jq -n --slurpfile current "$db" '[
       {tag_name:"g7615av5-full-80",draft:false,prerelease:false,published_at:"2026-12-31"},
@@ -106,9 +103,9 @@ for MODE in sing-box full; do
   version=2.5.17
   jq --arg sha "$GITHUB_SHA" --arg version "$version" '
     .commit=$sha | .sing_box_version=($version+"-zxsec-"+$sha[:12]) |
-    .versions={sing_box:{commit:$sha,version:$version},zwrt:{commit:$sha},dashboard:{commit:$sha},
+    .versions={sing_box:{commit:("c"*40),version:$version},zwrt:{commit:("d"*40)},dashboard:{commit:$sha},
                go:{version:"1.26.12"},zig:{version:"0.14.1"}} |
-    if .mode=="full" then .zwrt_release="25.12-SNAPSHOT" | .zwrt_revision=("r42-"+$sha[:10]) else . end
+    if .mode=="full" then .zwrt_release="25.12-SNAPSHOT" | .zwrt_revision=("r42-"+.versions.zwrt.commit[:10]) else . end
   ' "$root/spec/cases/$sample.in/out/build-info.json" >"$dir/build-info.json"
   mapfile -t names < <(cut -c67- "$dir/SHA256SUMS")
   (cd "$dir" && sha256sum -- "${names[@]}" >SHA256SUMS)
@@ -131,40 +128,52 @@ for MODE in sing-box full; do
     .release_id==42 and .tag==$tag and .build_run_id=="123" and .build_attempt=="3" and .artifact_id=="99" and
     (.asset_ids|length==$n) and .asset_ids["build-info.json"]==100' "$work/result" >/dev/null
   jq -e --argjson n "$count" '.draft and .html_url=="local-draft" and (.assets|length==$n)' "$FAKE_DB" >/dev/null
-  jq -e --arg version "$version" '(.name|contains("v"+$version) and endswith("Build 7") and test("[0-9]{4}\\.[0-9]{2}\\.[0-9]{2}"))
-    and (.body|contains("修复无线初始化") and contains("SHA256SUMS") and contains("actions/runs/123"))' "$FAKE_DB" >/dev/null
+  day=$(TZ=Asia/Shanghai date +%Y.%m.%d)
+  title="sing-box v$version ZXSEC · Linux ARM64 · $day"
+  if [[ $MODE == full ]]; then title="ZWRT G7615AV5 · r42 · sing-box v$version ZXSEC · $day"; fi
+  jq -e --arg title "$title" '(.name == $title)
+    and (.body|test("local build change|SHA256SUMS|actions/runs|sysupgrade.bin|build-info.json")|not)' "$FAKE_DB" >/dev/null
   mkdir "$work/mismatch-$MODE"
   jq '.versions.sing_box.version="2.5.18"' "$dir/build-info.json" >"$work/mismatch-$MODE/build-info.json"
   if (cd "$work/mismatch-$MODE" && node "$root/ci/release-notes.cjs" "$work/source" <<<'[]' 2>/dev/null); then exit 1; fi
   if [[ $MODE == full ]]; then
-    jq -e --arg range "/compare/g7615av5-full-80...$GITHUB_SHA" '(.name|startswith("ZWRT G7615AV5")) and
-      (.body|contains("r42-") and contains("Trouvai11e") and contains("非商业") and
-      contains($range) and contains("SagerNet/sing-box/compare/") and (contains("上一版本")|not))' "$FAKE_DB" >/dev/null
+    zwrt=$(jq -nr '"https://github.com/fxfall/ZWRT/compare/"+("b"*40)+"..."+("d"*40)')
+    core=$(jq -nr '"https://github.com/SagerNet/sing-box/compare/"+("a"*40)+"..."+("c"*40)')
+    jq -e --arg zwrt "$zwrt" --arg core "$core" '.body |
+      (split("\n")|map(select(startswith("#")))==["## ZWRT","## sing-box"]) and
+      (split("## sing-box") |
+        (.[0] | contains($zwrt) and contains("r41") and contains("r42") and
+                contains("`fix G7615AV5 LED`") and contains("`fix ZX279133 clock`") and
+                index("fix G7615AV5") < index("wireless") and index("fix ZX279133") < index("wireless") and
+                ([scan("wireless [0-9]")]|length==6)) and
+        (.[1] | contains($core) and contains("v2.5.16") and contains("v2.5.17") and
+                contains("`fix: ｀dns｀ cache`") and (contains("ignored details")|not)))' "$FAKE_DB" >/dev/null
     notes() {
       jq -nc --arg tag "g7615av5-full-$1" '[{tag_name:$tag,draft:false,prerelease:false,published_at:"2026-12-31"}]' |
         (cd "$dir" && node "$root/ci/release-notes.cjs" "$work/source")
     }
-    notes 83 | jq -e --arg range "/compare/$legacy_merge...$GITHUB_SHA" '
-      .notes | contains($range) and contains("修复无线初始化") and
-      (contains("合并已发布的候选")|not)' >/dev/null
-    notes 84 | jq -e '.notes | contains("/compare/g7615av5-full-84...") and
-      contains("主线额外变更") and contains("合并含额外变更的候选")' >/dev/null
-    for id in 85 90 95; do git tag "g7615av5-full-$id"; done
-    notes 85 | jq -e '.notes|contains("/compare/g7615av5-full-85...")' >/dev/null
-    notes 90 | jq -e --arg head "$GITHUB_SHA" '.notes|contains("没有新增提交") and
-      contains("SagerNet/sing-box/compare/"+("a"*40)+"..."+$head) and
-      contains("fxfall/ZWRT/compare/"+("b"*40)+"..."+$head)' >/dev/null
-    notes 95 | jq -e '.notes|contains("malformed")|not' >/dev/null
+    ZWRT_SUMMARY="无线兼容性更新" SING_BOX_SUMMARY="解析器更新" notes 80 |
+      jq -e --arg zwrt "$zwrt" --arg core "$core" '.notes |
+        (test("wireless|fix G7615AV5|dns")|not) and (split("## sing-box") |
+          (.[0]|contains($zwrt) and contains("无线兼容性更新")) and
+          (.[1]|contains($core) and contains("解析器更新")))' >/dev/null
+    FAIL_COMPARE=zwrt PUBLISH=false notes 80 |
+      jq -e --arg zwrt "$zwrt" '.notes | contains($zwrt) and (contains("fix G7615AV5")|not) and contains("dns")' >/dev/null
+    notes 90 | jq -e '.notes | ([scan("版本未变")]|length==2) and (contains("/compare/")|not)' >/dev/null
+    notes 95 | jq -e '.previousVersions==null and (.notes|contains("malformed")|not)' >/dev/null
+    if PUBLISH=true notes 95 2>/dev/null; then exit 1; fi
+    (cd "$dir" && node "$root/ci/release-notes.cjs" "$work/source" <<<'[]') |
+      jq -e '.notes | contains("首版") and contains("initial firmware support") and contains("Official resolver update")' >/dev/null
     prior='[{"tag_name":"g7615av5-full-85","draft":false,"prerelease":false,"published_at":"2026-12-31"}]'
     if (cd "$dir" && PUBLISH=false node "$root/ci/release-notes.cjs" "$work/source" <<<"$prior" 2>/dev/null); then exit 1; fi
     jq '.[0].has_build_info=false' <<<"$prior" |
       (cd "$dir" && PUBLISH=true node "$root/ci/release-notes.cjs" "$work/source") | jq -e '.previousVersions==null' >/dev/null
     mkdir "$work/invalid"
-    jq '.zwrt_revision=("r0-"+.commit[:10])' "$dir/build-info.json" >"$work/invalid/build-info.json"
+    jq '.zwrt_revision=("r0-"+.versions.zwrt.commit[:10])' "$dir/build-info.json" >"$work/invalid/build-info.json"
     if (cd "$work/invalid" && node "$root/ci/release-notes.cjs" "$work/source" <<<'[]' 2>/dev/null); then exit 1; fi
   else
-    jq -e '(.name|startswith("sing-box")) and
-      (.body|contains("上一版本") and contains("首次") and (contains("sysupgrade.bin")|not))' "$FAKE_DB" >/dev/null
+    jq -e '.body | (split("\n")|map(select(startswith("#")))==["## sing-box"]) and contains("首版") and
+      contains("Official resolver update") and (test("ZWRT|initial firmware support|/compare/")|not)' "$FAKE_DB" >/dev/null
   fi
   jq '.assets[0].digest="sha256:bad"' "$FAKE_DB" > "$work/bad"
   mv "$work/bad" "$FAKE_DB"

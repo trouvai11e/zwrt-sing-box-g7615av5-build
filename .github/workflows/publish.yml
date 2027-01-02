@@ -6,6 +6,14 @@ on:
         description: 已成功生成草稿的 Build 运行 ID
         type: string
         required: true
+      zwrt_summary:
+        description: ZWRT 上游更新摘要（可选，留空自动摘取，仅完整固件）
+        type: string
+        required: false
+      sing_box_summary:
+        description: sing-box 上游更新摘要（可选，留空自动摘取）
+        type: string
+        required: false
       accepted:
         description: 已完成该运行的实机验收并确认回退方案
         type: boolean
@@ -62,4 +70,6 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           PIN: ${{ steps.pin.outputs.pin }}
+          ZWRT_SUMMARY: ${{ inputs.zwrt_summary }}
+          SING_BOX_SUMMARY: ${{ inputs.sing_box_summary }}
         run: node ci/release.cjs publish

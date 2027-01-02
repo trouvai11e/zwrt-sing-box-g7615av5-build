@@ -78,6 +78,19 @@ bash ci/validate.sh
 3. 在 `main` 运行 [Publish](../.github/workflows/publish.yml)，输入原 Build Run ID。首次保留两个复选框为空，仅核验。确认实机验收并获准发布后，新建运行，勾选 `accepted` 和 `publish`。公开原草稿，不编译或替换附件。仅完整固件设置为 Latest。
 4. 构建提交必须仍为主分支顶端。缺少或过期的记录、旧工作流产物和被替换的附件不能发布。需要时重新构建并验收。若发布请求超时，先核对远端草稿、标签和附件，勿直接重试。设备异常时保留现有正式版，按备份方案回退。
 
+### 标题与上游更新
+
+草稿用生成当天的北京时间，正式发布时按发布当天的北京时间重新生成标题。完整固件取 `build-info.json` 的 ZWRT 修订号，独立程序标明目标平台。标题示例如下。
+
+- `ZWRT G7615AV5 · r39429 · sing-box v1.14.13 ZXSEC · 2027.01.02`
+- `sing-box v1.14.13 ZXSEC · Linux ARM64 · 2027.01.02`
+
+[发布说明脚本](../ci/release-notes.cjs)按原 Build 的 Run ID 查找上一个同类正式版。完整固件只写 ZWRT 和 sing-box 的变化，独立程序只写 sing-box。首版引用 ZWRT 基线提交或 sing-box 官方发布说明。后续版本按实际提交对比，版本未变时只标明当前版本。
+
+每个有变化的组件从 [GitHub 比较接口](https://docs.github.com/en/rest/commits/commits#compare-two-commits)单次返回的最多 250 条提交中选取最多 8 条非合并提交标题，保留上游原文和完整比较链接。ZWRT 优先展示 G7615AV5、ZX279133 和相关驱动。读取标题失败时仍保留上游链接。上一版已列出构建清单但无法核验时，发布流程会停止。
+
+在 [Publish](../.github/workflows/publish.yml) 中可分别填写 `zwrt_summary` 和 `sing_box_summary`，用中文摘要替代对应组件的自动摘录。留空则自动生成。先只核验，在运行摘要里预览标题和正文。正式发布时需再次填写要使用的摘要。直接编辑草稿正文的内容会在续传或发布时被覆盖。
+
 ## 下载、编译和缓存
 
 打开 `firmware` 的 Summary，按阶段名查找同名日志组。运行期间可直接打开构建步骤查看当前阶段。救援镜像用 `rescue` 标记，正式镜像用 `sysupgrade` 标记。

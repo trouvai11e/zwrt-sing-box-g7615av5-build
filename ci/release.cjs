@@ -88,21 +88,21 @@ function reusePackage(env) {
     fs.appendFileSync(env.GITHUB_OUTPUT, 'artifact=' + env.ARTIFACT_ID + '\nchecksum=' + files.SHA256SUMS.sha256 + '\n');
 }
 
-function render(env, record, run, releases) {
-    return JSON.parse(execFileSync(process.execPath, [require.resolve('./release-notes.cjs'), process.cwd()], {
+function render(env, record, releases) {
+    return JSON.parse(execFileSync(process.execPath, [require.resolve('./release-notes.cjs')], {
         cwd: 'tmp/release', input: JSON.stringify(releases), encoding: 'utf8',
         env: { PATH: process.env.PATH, MODE: record.mode, GITHUB_REPOSITORY: repo, GH_TOKEN: env.GH_TOKEN, PUBLISH: env.PUBLISH,
-            GITHUB_RUN_ID: record.build_run_id, GITHUB_RUN_NUMBER: String(run), GITHUB_SHA: record.commit },
+            GITHUB_RUN_ID: record.build_run_id, GITHUB_SHA: record.commit,
+            ZWRT_SUMMARY: env.ZWRT_SUMMARY, SING_BOX_SUMMARY: env.SING_BOX_SUMMARY },
     }));
 }
 
 function upload(env, files) {
     const { MODE: mode, GITHUB_SHA: commit, GITHUB_RUN_ID: build_run_id } = env;
-    assert.match(env.GITHUB_RUN_NUMBER, number);
     const tag = 'g7615av5-' + mode + '-' + build_run_id;
     const record = { mode, commit, build_run_id, tag, files, asset_ids: {} };
     const releases = history(record, github);
-    const { title, notes } = render(env, record, env.GITHUB_RUN_NUMBER, releases);
+    const { title, notes } = render(env, record, releases);
     const meta = { name: title, tag_name: tag, target_commitish: commit, draft: true };
     const prior = releases.filter(r => r.tag_name === tag);
     assert.ok(prior.length <= 1, 'duplicate tag');
@@ -171,7 +171,6 @@ function select(env, api = github) {
     assert.ok(['schedule', 'workflow_dispatch'].includes(run.event));
     assert.equal(run.status, 'completed');
     assert.equal(run.conclusion, 'success');
-    assert.match(String(run.run_number), number);
     assert.match(String(run.run_attempt), number);
     const { total_count, artifacts } = api(path + '/artifacts?per_page=100');
     assert.equal(artifacts.length, total_count);
@@ -189,7 +188,7 @@ function select(env, api = github) {
         assert.match(a.digest, /^sha256:[0-9a-f]{64}$/);
         pinned[a.name] = { id: a.id, digest: a.digest };
     }
-    return { event: run.event, attempt: String(run.run_attempt), number: run.run_number,
+    return { event: run.event, attempt: String(run.run_attempt),
         mode: full ? 'full' : 'sing-box', receipt, record: pinned[receipt], package: pinned[(full ? 'firmware-' : 'core-') + id] };
 }
 
@@ -249,7 +248,7 @@ function publish(env, api = github) {
     const info = packageInfo('tmp/release/', pin.mode, record.commit, Buffer.from(record.lock, 'base64').toString('utf8'));
     assert.deepEqual(info, { versions: record.versions, files: record.files });
     const releases = history(record, api);
-    const { title, notes, previousVersions } = render(env, record, pin.number, releases);
+    const { title, notes, previousVersions } = render(env, record, releases);
     if (previousVersions) {
         const { sing_box, zwrt } = record.versions, old = previousVersions.sing_box;
         if (sing_box.version === old.version) assert.equal(sing_box.commit, old.commit, 'release tag moved');
@@ -262,9 +261,11 @@ function publish(env, api = github) {
     assert.equal(api('/git/ref/heads/main').object.sha, record.commit, 'main advanced');
     verifyRelease(api(path), record, true);
     fs.appendFileSync(env.GITHUB_STEP_SUMMARY, record.tag + ' · Release ' + record.release_id + '\n\nSHA256SUMS ' + sum + '\n');
-    if (env.PUBLISH === 'false') return fs.appendFileSync(env.GITHUB_STEP_SUMMARY, '\n仅核验通过，未发布。\n');
-    const body = notes + '\n\n已确认实机验收 · [发布记录](https://github.com/' + repo + '/actions/runs/' + env.GITHUB_RUN_ID + ')';
-    const result = api(path, { name: title, body, tag_name: record.tag, target_commitish: record.commit,
+    if (env.PUBLISH === 'false') {
+        fs.appendFileSync(env.GITHUB_STEP_SUMMARY, `\n仅核验通过，未发布。\n\n# ${title}\n\n${notes}\n`);
+        return;
+    }
+    const result = api(path, { name: title, body: notes, tag_name: record.tag, target_commitish: record.commit,
         draft: false, prerelease: false, make_latest: String(pin.mode === 'full') });
     verifyRelease(result, record, false);
     verifyRelease(api(path), record, false);
