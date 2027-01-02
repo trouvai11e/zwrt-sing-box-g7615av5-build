@@ -30,12 +30,12 @@ setpriv --pdeathsig USR1 bash -s -- "$$" "$@" 3>&- <<'GROUP' &
     [[ $PPID == "$supervisor" ]] || exit 130
     shift
     has_peers() {
-        local members scanner pid group state
+        local members scanner pid group state probe=$BASHPID
         members=$(printf '%s\n' "$BASHPID"; exec ps -eo pid=,pgid=,stat=) || return 0
         {
             read -r scanner
             while read -r pid group state; do
-                if [[ $group == "$$" && $pid != "$$" && $pid != "$scanner" && $state != Z* ]]; then
+                if [[ $group == "$$" && $pid != "$$" && $pid != "$probe" && $pid != "$scanner" && $state != Z* ]]; then
                     return 0
                 fi
             done
@@ -45,7 +45,9 @@ setpriv --pdeathsig USR1 bash -s -- "$$" "$@" 3>&- <<'GROUP' &
     make "$@" download &
     wait "$!"
     rc=$?
-    if has_peers; then
+    # Bash can run the parent-death trap during wait even if ps is blocked.
+    has_peers &
+    if wait "$!"; then
         # Keep the parent-death trap armed until the supervisor cleans the group.
         kill -USR2 "$supervisor" 2>/dev/null || kill -KILL -- -$$
         while :; do sleep 0.1 & wait "$!"; done

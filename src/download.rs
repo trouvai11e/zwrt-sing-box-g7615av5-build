@@ -149,9 +149,9 @@ fn attempts(tree: &Path, jobs: usize, limit: Duration, retries: &mut usize) -> R
 mod tests {
     use super::*;
     use std::fs;
+    use std::os::unix::fs::PermissionsExt;
 
     fn supervisor(dir: &Path, script: &str) -> Result<Command> {
-        use std::os::unix::fs::PermissionsExt;
         let make = dir.join("make");
         fs::write(&make, format!("#!/bin/bash\n{script}\n"))?;
         fs::set_permissions(&make, fs::Permissions::from_mode(0o755))?;
@@ -249,6 +249,60 @@ mod tests {
         assert!(
             !dir.path().join("leaked").exists(),
             "a descendant wrote after make and its supervisor exited"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn killing_supervisor_during_process_scan_stops_download_writers() -> Result<()> {
+        use std::{thread::sleep, time::Instant};
+
+        let dir = tempfile::tempdir()?;
+        let scanner = dir.path().join("ps");
+        fs::write(
+            &scanner,
+            r#"#!/bin/bash
+if [[ $* == '-eo pid=,pgid=,stat=' ]]; then
+    touch scan-started
+    for _ in {1..100}; do
+        [[ ! -e release-scan ]] || break
+        sleep 0.03
+    done
+fi
+exec /usr/bin/ps "$@"
+"#,
+        )?;
+        fs::set_permissions(&scanner, fs::Permissions::from_mode(0o755))?;
+        let script = r#"
+            (for _ in {1..100}; do
+                if [[ -e release-writer ]]; then
+                    sleep 0.2
+                    touch leaked release-scan
+                    exit
+                fi
+                sleep 0.03
+            done) &
+            exit 0
+        "#;
+        let mut child = supervisor(dir.path(), script)?
+            .stdout(Stdio::piped())
+            .spawn()?;
+        let events = BufReader::new(child.stdout.take().unwrap()).lines();
+        let scan = dir.path().join("scan-started");
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while !scan.exists() && Instant::now() < deadline {
+            sleep(Duration::from_millis(10));
+        }
+        child.kill()?;
+        child.wait()?;
+        fs::write(dir.path().join("release-writer"), [])?;
+        for line in events {
+            line?;
+        }
+        assert!(scan.exists(), "process scan did not start");
+        assert!(
+            !dir.path().join("leaked").exists(),
+            "a descendant wrote while the process scan blocked cleanup"
         );
         Ok(())
     }

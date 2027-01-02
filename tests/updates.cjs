@@ -46,11 +46,7 @@ function fixture(plan) {
     function get(path) {
         if (path === '/git/ref/heads/main') return { object: { sha: state.tip } };
         if (path.startsWith('/pulls?state=open&')) return state.pulls;
-        if (path.startsWith('/pulls?state=all&head=')) {
-            assert.equal(path, '/pulls?state=all&head=' + encodeURIComponent('trouvai11e:' + branch) + '&per_page=1');
-            return state.linked || [];
-        }
-        if (path.startsWith('/pulls?state=all&')) {
+        if (path.startsWith('/pulls?state=all&base=main&')) {
             assert.ok(path.includes(encodeURIComponent('trouvai11e:' + branch)));
             return state.prior;
         }
@@ -91,14 +87,7 @@ function fixture(plan) {
         state.pulls.push(pr);
         return pr;
     }
-    function rollback(ref, expected) {
-        assert.equal(ref, 'refs/heads/' + branch);
-        assert.equal(expected, head);
-        state.writes.push('rollback');
-        assert.equal(state.branchHead, expected, 'stale lease');
-        state.refs.pop();
-    }
-    return { state, get, submit: () => open(plan, get, create, rollback) };
+    return { state, get, submit: () => open(plan, get, create) };
 }
 
 test('preview is read-only, create exactly once, never rewrite or merge', () => {
@@ -133,34 +122,28 @@ test('a competing PR during commit preparation prevents orphan branch creation',
     assert.deepEqual(state.writes, ['/git/trees', '/git/commits']);
 });
 
-test('roll back only our new, unclaimed ref on a late conflict', () => {
+test('preserve a new ref when a competing PR appears before creation', () => {
     const { state, submit } = fixture(zw);
     state.late = { number: 11, head: { ref: 'upgrade/zwrt-other', repo: { full_name: repo } } };
-    assert.match(submit().message, /#11/);
-    assert.deepEqual(state.writes, ['/git/trees', '/git/commits', '/git/refs', 'rollback']);
-    assert.deepEqual(state.refs, []);
+    assert.match(submit().message, /#11.*已保留分支/);
+    assert.deepEqual(state.writes, ['/git/trees', '/git/commits', '/git/refs']);
+    assert.equal(state.refs.length, 1);
 });
 
-test('main advancing after ref creation rolls back only an unclaimed ref', () => {
-    for (const linked of [[], [{ number: 11 }]]) {
-        const { state, submit } = fixture(zw);
-        state.advanceOnCreate = true;
-        state.linked = linked;
-        assert.match(submit().message, /main 已前移/);
-        const writes = ['/git/trees', '/git/commits', '/git/refs'];
-        if (!linked.length) writes.push('rollback');
-        assert.deepEqual(state.writes, writes);
-        assert.equal(state.refs.length, linked.length);
-    }
+test('preserve the ref when main advances before another PR can claim it', () => {
+    const { state, submit } = fixture(zw);
+    state.advanceOnCreate = true;
+    const result = submit();
+    assert.match(result.message, /main 已前移.*已保留分支/);
+    assert.deepEqual(state.writes, ['/git/trees', '/git/commits', '/git/refs']);
+    assert.deepEqual(state.refs, [{ ref: 'refs/heads/' + zw.branch, object: { sha: head } }]);
 });
 
 test('never remove a branch associated with another PR or recovered from a previous run', () => {
     const { state, submit } = fixture(zw);
     state.late = { number: 11, head: { ref: zw.branch, repo: { full_name: repo } } };
-    state.linked = [state.late];
     assert.ok(submit().message.includes(zw.branch));
     state.pulls.pop();
-    state.linked = [];
     state.late = { number: 12, head: { ref: 'upgrade/zwrt-other', repo: { full_name: repo } } };
     assert.ok(submit().message.includes(zw.branch));
     assert.deepEqual(state.writes, ['/git/trees', '/git/commits', '/git/refs', '/git/trees']);

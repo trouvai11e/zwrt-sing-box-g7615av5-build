@@ -27,7 +27,7 @@ cargo test --locked --bin zwrt-build tests::locked_sing_box_tag -- --exact --ign
 1. 先预览并核对上游。仓库 Actions 通用设置保留默认只读权限，创建 PR 需开启 **Allow GitHub Actions to create and approve pull requests**。该设置同时允许工作流批准 PR，本项目脚本只创建 PR，不提交评审。
 2. 要定时自动创建 PR，将仓库 Actions 变量 `UPSTREAM_AUTO_PR` 设为 `true`。未设置或设为 `false` 时定时任务只预览。停用时先关闭该变量，再按需恢复仓库权限。已经开始的任务不会随变量变化自动停止。
 3. 每个上游独立运行。sing-box 只接受版本号上升的正式版，跳过较旧的维护版，拒绝同标签改指。ZWRT 只接受 GitHub 比较结果为 `ahead` 的默认分支提交。新分支名含目标和基准提交前 12 位，写入前复核 `main` 和最新上游目标，ZWRT 还会重新检查提交关系。只有首次运行可以创建 PR。要重新尝试，请新建一次运行。不改写已有分支，不合并或关闭已有 PR。
-4. 建分支前复查同类 PR，发现冲突就跳过。若冲突发生在创建期间，仅当本次新建的分支没有关联 PR 且仍指向预期提交时，才用 Git 租约撤回该分支。即使两个 PR 同时通过验证，也要依次处理。先合并和发布一项，再处理另一项。若基准过期，保留原验收资料，经审核关闭过期 PR 后重新发现和验证。相同基准与目标的 PR 被关闭后不会自动重开。建分支后意外中断时，只有父提交和源码树都匹配才会续建 PR。
+4. 建分支前复查同类 PR，发现冲突就跳过。若建分支后 `main` 前移或出现同类 PR，停止创建并保留分支。其他维护者仍可在提交不变时把该分支关联到 PR。即使两个 PR 同时通过验证，也要依次处理。先合并和发布一项，再处理另一项。若基准过期，保留原验收资料，经审核关闭过期 PR 后重新发现和验证。相同基准与目标的 PR 被关闭后不会自动重开。建分支后意外中断时，只有父提交和源码树都匹配才会续建 PR。
 5. 创建后由独立只读任务对该提交运行 `Project Validation`，结果见发现任务。候选构建另行核对该分支和提交最近一次已完成的 `pull_request` 验证，并检查对应运行尝试中的作业。仓库内置令牌创建的 PR 需要有写权限的维护者在 PR 页面选择 **Approve workflows to run**。先检查提交和版本差异，参见 [GitHub 的触发规则](https://docs.github.com/en/actions/how-tos/write-workflows/choose-when-workflows-run/trigger-a-workflow#triggering-a-workflow-from-a-workflow)。批准检查不会批准合并或启动产品构建。
 
 查询和验证只读，只有创建任务请求 `contents: write` 和 `pull-requests: write`。不需要个人令牌或 `actions: write`。基础验证不会试编产品或验证设备驱动，实际试编、合并和发布分别确认。

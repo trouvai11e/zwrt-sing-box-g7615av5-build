@@ -81,16 +81,7 @@ function post(path, data) {
         { input: JSON.stringify(data), encoding: 'utf8', timeout: 30000 }));
 }
 
-function rollbackBranch(ref, expected) {
-    assert.match(ref, /^refs\/heads\/upgrade\/(sing-box|zwrt)-[0-9a-f]{12}-[0-9a-f]{12}$/);
-    assert.match(expected, sha);
-    execFileSync('git', [
-        '-c', 'credential.helper=', '-c', 'credential.helper=!gh auth git-credential',
-        'push', '--force-with-lease=' + ref + ':' + expected, 'https://github.com/' + repo + '.git', ':' + ref,
-    ], { timeout: 30000, env: { ...process.env, GIT_TERMINAL_PROMPT: '0' } });
-}
-
-function open(plan, api = github, create = post, rollback = rollbackBranch) {
+function open(plan, api = github, create = post) {
     const reason = available(plan, api);
     if (reason) return { message: reason };
     const { base, branch, title, body, content } = plan;
@@ -118,14 +109,7 @@ function open(plan, api = github, create = post, rollback = rollbackBranch) {
     }
     assert.equal(api('/git/ref/heads/' + branch).object.sha, head, 'upgrade branch moved');
     const conflict = available(plan, api, { afterRef: true });
-    if (conflict) {
-        const source = encodeURIComponent(repo.split('/')[0] + ':' + branch);
-        if (existing || api('/pulls?state=all&head=' + source + '&per_page=1').length !== 0) {
-            return { message: conflict + ' 已保留分支 ' + branch + '。' };
-        }
-        rollback(ref, head);
-        return { message: conflict + ' 已撤回本次新建分支 ' + branch + '。' };
-    }
+    if (conflict) return { message: conflict + ' 已保留分支 ' + branch + '。' };
     const pr = create('/pulls', { title, body, head: branch, base: 'main' });
     assert.equal(pr.head.sha, head);
     assert.equal(pr.head.repo.full_name, repo);
