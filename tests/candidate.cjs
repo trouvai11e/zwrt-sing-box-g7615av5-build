@@ -14,7 +14,8 @@ assert.equal(execFileSync('bash', ['-c', 'command -v gh'], { encoding: 'utf8' })
 process.chdir(work + '/source');
 fs.symlinkSync(root + '/ci', 'ci');
 fs.mkdirSync('patches');
-fs.writeFileSync('patches/fixture.patch', 'patch content');
+const patch = Buffer.alloc(1024 * 1024 + 1, 0xff);
+fs.writeFileSync('patches/fixture.patch', patch);
 git('add', 'patches');
 const lock = fs.readFileSync(root + '/versions.toml', 'utf8');
 function commit(content) {
@@ -51,8 +52,15 @@ function fixture(number, ref, sha, id) {
     function api(path) {
         if (path === '/git/ref/heads/main') return { object: { sha: base } };
         if (path === '/pulls/' + number) return pr;
-        if (path.startsWith('/actions/workflows/validation.yml/runs?')) return { workflow_runs: [run] };
-        assert.equal(path, '/actions/runs/' + id + '/jobs');
+        if (path.startsWith('/actions/workflows/validation.yml/runs?')) {
+            const query = new URLSearchParams(path.split('?')[1]);
+            assert.equal(query.get('event'), 'pull_request');
+            assert.equal(query.get('head_sha'), sha);
+            assert.equal(query.get('branch'), ref);
+            assert.equal(query.get('status'), 'completed');
+            return { workflow_runs: [run] };
+        }
+        assert.equal(path, '/actions/runs/' + id + '/attempts/' + run.run_attempt + '/jobs');
         return { jobs: [job] };
     }
     return { api, pr, run, job };
@@ -61,14 +69,14 @@ const { api, pr, run, job } = fixture(7, 'upgrade/zwrt-test', head, 91);
 const snapshot = resolve(env, api);
 assert.equal(snapshot.candidate_tree, git('rev-parse', head + '^{tree}'));
 assert.equal(snapshot.pins.zwrt.commit, 'a'.repeat(40));
-assert.equal(snapshot.patch_sha256['patches/fixture.patch'], createHash('sha256').update('patch content').digest('hex'));
+assert.equal(snapshot.patch_sha256['patches/fixture.patch'], createHash('sha256').update(patch).digest('hex'));
 for (const changes of [{ MODE: 'sing-box' }, { PR: '7/../8' }, { GITHUB_RUN_ATTEMPT: '2' }]) {
     assert.throws(() => resolve({ ...env, ...changes }, api));
 }
 for (const [obj, key, value] of [
     [pr, 'state', 'closed'], [pr, 'merged', true], [pr.head.repo, 'full_name', 'fork/project'],
     [pr.head, 'ref', 'feature/test'], [pr.base, 'sha', head], [pr.head, 'sha', unexpected],
-    [pr.head, 'sha', both], [run, 'head_sha', base], [run, 'conclusion', 'failure'],
+    [pr.head, 'sha', both], [run, 'head_sha', base], [run, 'conclusion', 'failure'], [run, 'run_attempt', 0],
 ]) {
     const old = obj[key];
     obj[key] = value;
