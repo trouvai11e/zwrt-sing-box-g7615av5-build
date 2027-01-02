@@ -1,0 +1,52 @@
+name: Verify Copilot quota visibility
+on:
+  push:
+    branches: [feat/copilot-release-summaries]
+    paths: [.github/workflows/copilot-quota-check.yml]
+permissions:
+  contents: read
+  copilot-requests: write
+jobs:
+  quota:
+    if: github.repository == 'trouvai11e/zwrt-sing-box-g7615av5-build' && github.actor == 'trouvai11e'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 3
+    steps:
+      - name: Verify official CLI
+        run: |
+          curl -fsSL --max-time 80 'https://github.com/github/copilot-cli/releases/download/v1.0.129/copilot-linux-x64.tar.gz' -o cli.tgz
+          echo 'b505a3226876543e5f24a20fe00916b80ece8d349a78e7ab6d37dcb368bddf87  cli.tgz' | sha256sum -c -
+          tar -xzf cli.tgz
+      - name: Check for plan and quota flags without inference
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          node <<'NODE' 2>/dev/null
+          const {spawn}=require('node:child_process');
+          const p=spawn('./copilot',['--server','--stdio','--no-auto-update','--no-custom-instructions','--disable-builtin-mcps'],{stdio:['pipe','pipe','inherit']});
+          const calls=['account.getQuota','account.getCurrentAuth','account.getQuota'];
+          let buf=Buffer.alloc(0), index=0;
+          function ask(){
+           if(index===calls.length){p.kill(); return;}
+           const method=calls[index];
+           const msg=JSON.stringify({jsonrpc:'2.0',id:index+1,method,params:method==='account.getQuota'?{cachePolicy:'refresh'}:{}});
+           p.stdin.write('Content-Length: '+Buffer.byteLength(msg)+'\r\n\r\n'+msg);
+          }
+          p.stdout.on('data', chunk=>{
+           buf=Buffer.concat([buf,chunk]);
+           while(buf.length){
+           const i=buf.indexOf('\r\n\r\n');if(i<0)return;
+           const end=i+4+Number(/Content-Length: (\d+)/i.exec(buf.subarray(0,i).toString())[1]);
+           if(buf.length<end)return;
+           const x=JSON.parse(buf.subarray(i+4,end).toString());buf=buf.subarray(end);
+           if(x.id!==index+1)continue;
+           const {result:r,error}=x;
+           const c=r?.authInfo?.copilotUser;
+           const k=r?.quotaSnapshots?.premium_interactions;
+           const a=c?.quota_snapshots?.premium_interactions;
+           console.log(calls[index],JSON.stringify({code:error?.code,hasResult:!!r, auth:!!r?.authInfo, user:!!c,skuPresent:!!c?.access_type_sku,planPresent:!!c?.copilot_plan,freeSku:c?.access_type_sku==='free_limited_copilot',freePlan:c?.copilot_plan==='free', snapshot:!!a,overage:a?.overage_permitted,quota:!!k,canPay:k?.overageAllowedWithExhaustedQuota,allowed:k?.usageAllowedWithExhaustedQuota,positive:k&&k.remainingPercentage>0,snapshots:Object.keys(r?.quotaSnapshots??{}),detailKeys:Object.keys(r?.details??{}),meterTypes:r?.meters?.map(m=>m.kind), freeIndividual:c?.copilot_plan==='individual_free',freeOther:c?.copilot_plan==='copilot_free',freeSkuOther:c?.access_type_sku==='copilot_free',allowedBySnapshot:a?.overage_permitted===false,quotaKeys:Object.keys(c?.quota_snapshots??{})}));
+           index++; ask();
+           }
+          });
+          ask();setTimeout(()=>{p.kill();process.exit(1)},50000).unref();
+          NODE
