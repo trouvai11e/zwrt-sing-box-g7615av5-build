@@ -76,7 +76,7 @@ saved=$(state)
 [[ $(jq '.assets|length' <<<"$saved") -eq "${#files[@]}" ]]
 for name in "${files[@]}"; do check_asset "$name" <<<"$saved"; done
 # Keep the run identity explicit when replacing the pending draft notes.
-gh api "$base/$id" --method PATCH -f body="$notes" -f tag_name="$tag" \
+gh api "$base/$id" --method PATCH -f body="$notes" -f name="$title" -f tag_name="$tag" \
   -f target_commitish="$GITHUB_SHA" -F draft=true --silent
 if [[ -n ${CANDIDATE_PR:-} ]]; then
   state | jq -ce '{id,html_url,tag_name,asset_ids:(.assets | map({key:.name,value:.id}) | from_entries)}'

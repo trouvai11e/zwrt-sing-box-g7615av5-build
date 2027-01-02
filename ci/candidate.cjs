@@ -24,18 +24,21 @@ function upgrade(before, after, mode) {
     let section;
     const changed = [];
     const pins = {};
+    const entry = /^(repo|version|commit|sha256) = "([^"]+)"$/;
     for (const [i, line] of old.entries()) {
         if (line.startsWith('[')) section = line.slice(1, -1);
-        const field = /^(version|commit) = "([^"]+)"$/.exec(line);
-        if (field && ['sing_box', 'zwrt'].includes(section)) {
-            const [, key] = field;
-            const next = /^(version|commit) = "([^"]+)"$/.exec(lines[i]);
-            assert.equal(next?.[1], key, 'invalid lock entry');
-            if (key === 'version') stable(next[2]);
-            else assert.match(next[2], sha);
-            (pins[section] ??= {})[key] = next[2];
-            if (lines[i] !== line) changed.push(section + '.' + key);
-        } else assert.equal(lines[i], line, 'unexpected lock change');
+        const field = entry.exec(line);
+        if (!field) {
+            assert.equal(lines[i], line, 'unexpected lock change');
+            continue;
+        }
+        const [, key] = field;
+        const next = entry.exec(lines[i]);
+        assert.equal(next?.[1], key, 'invalid lock entry');
+        if (section === 'sing_box' && key === 'version') stable(next[2]);
+        if (key === 'commit') assert.match(next[2], sha);
+        (pins[section] ??= {})[key] = next[2];
+        if (lines[i] !== line) changed.push(section + '.' + key);
     }
     if (changed.includes('zwrt.commit')) {
         assert.deepEqual(changed, ['zwrt.commit']);
@@ -110,9 +113,7 @@ function draft(env, api = github) {
     assert.equal(info.commit, head);
     assert.equal(info.mode, MODE);
     assert.equal(info.sing_box_version, snapshot.pins.sing_box.version + '-zxsec-' + head.slice(0, 12));
-    for (const [name, pin] of Object.entries(snapshot.pins)) {
-        for (const [key, value] of Object.entries(pin)) assert.equal(info.versions[name][key], value);
-    }
+    assert.deepEqual(info.versions, snapshot.pins, 'version lock mismatch');
     assert.deepEqual(resolve(env, api), snapshot, 'candidate or validation changed');
     const release = JSON.parse(execFileSync('bash', ['ci/draft.sh', dir], {
         encoding: 'utf8', stdio: ['ignore', 'pipe', 'inherit'],

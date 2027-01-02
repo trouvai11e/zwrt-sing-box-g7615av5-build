@@ -4,6 +4,7 @@ set -euo pipefail
 root=$(pwd)
 mkdir -p tmp
 work=$(mktemp -d "$root/tmp/draft.XXXXXXXX")
+trap 'rm -rf -- "$work"' EXIT
 export GITHUB_RUN_ID=123 GITHUB_RUN_NUMBER=7 GITHUB_REPOSITORY=trouvai11e/zwrt-sing-box-g7615av5-build
 unset GH_TOKEN GITHUB_TOKEN
 git init -q -b main "$work/source"
@@ -54,10 +55,12 @@ case "$1" in
       [[ $2 == --method && $3 == PATCH && "$*" != *"draft=false"* ]]
       # A body-only update can replace the intended draft tag with untagged-*.
       tag=untagged-fixture
+      name=$(jq -r .name "$db")
       for arg in "$@"; do
         if [[ $arg == tag_name=* ]]; then tag=${arg#tag_name=}; fi
+        if [[ $arg == name=* ]]; then name=${arg#name=}; fi
       done
-      jq --arg notes "${5#body=}" --arg tag "$tag" '.body=$notes | .tag_name=$tag' "$db" > "$db.new"
+      jq --arg notes "${5#body=}" --arg tag "$tag" --arg name "$name" '.body=$notes | .tag_name=$tag | .name=$name' "$db" > "$db.new"
       mv "$db.new" "$db"
     fi ;;
   "$url/assets/900")
@@ -107,6 +110,8 @@ for MODE in sing-box full; do
   FAIL_FILE=''
   FAIL_ONCE=SHA256SUMS draft || { cat "$work/result"; exit 1; }
   test -e "$FAKE_DB.once"
+  jq '.name="stale draft"' "$FAKE_DB" > "$work/stale"
+  mv "$work/stale" "$FAKE_DB"
   draft
   jq -e --argjson n "$count" '.draft and (.assets|length==$n)' "$FAKE_DB" >/dev/null
   jq -e --arg version "$version" '(.name|contains("v"+$version) and endswith("Build 7") and test("[0-9]{4}\\.[0-9]{2}\\.[0-9]{2}"))
