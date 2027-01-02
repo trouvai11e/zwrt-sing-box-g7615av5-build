@@ -1,4 +1,4 @@
-name: Verify Copilot quota visibility
+name: Preview combined Copilot release notes
 on:
   push:
     branches: [feat/copilot-release-summaries]
@@ -7,46 +7,36 @@ permissions:
   contents: read
   copilot-requests: write
 jobs:
-  quota:
-    if: github.repository == 'trouvai11e/zwrt-sing-box-g7615av5-build' && github.actor == 'trouvai11e'
+  preview:
+    if: github.repository == 'trouvai11e/zwrt-sing-box-g7615av5-build' && github.actor == 'trouvai11e' && github.repository_owner_id == '129175235' && github.repository_id == '1519429700' && github.run_attempt == 1 && vars.DISABLE_COPILOT_SUMMARIES != 'true'
     runs-on: ubuntu-24.04
-    timeout-minutes: 3
+    timeout-minutes: 8
     steps:
-      - name: Verify official CLI
-        run: |
-          curl -fsSL --max-time 80 'https://github.com/github/copilot-cli/releases/download/v1.0.129/copilot-linux-x64.tar.gz' -o cli.tgz
-          echo 'b505a3226876543e5f24a20fe00916b80ece8d349a78e7ab6d37dcb368bddf87  cli.tgz' | sha256sum -c -
-          tar -xzf cli.tgz
-      - name: Check for plan and quota flags without inference
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Verify combined notes against historical upstream ranges
+        id: notes
         env:
-          GITHUB_TOKEN: ${{ github.token }}
+          GH_TOKEN: ${{ github.token }}
         run: |
-          node <<'NODE' 2>/dev/null
-          const {spawn}=require('node:child_process');
-          const p=spawn('./copilot',['--server','--stdio','--no-auto-update','--no-custom-instructions','--disable-builtin-mcps'],{stdio:['pipe','pipe','inherit']});
-          const calls=['account.getQuota','account.getCurrentAuth','account.getQuota'];
-          let buf=Buffer.alloc(0), index=0;
-          function ask(){
-           if(index===calls.length){p.kill(); return;}
-           const method=calls[index];
-           const msg=JSON.stringify({jsonrpc:'2.0',id:index+1,method,params:method==='account.getQuota'?{cachePolicy:'refresh'}:{}});
-           p.stdin.write('Content-Length: '+Buffer.byteLength(msg)+'\r\n\r\n'+msg);
-          }
-          p.stdout.on('data', chunk=>{
-           buf=Buffer.concat([buf,chunk]);
-           while(buf.length){
-           const i=buf.indexOf('\r\n\r\n');if(i<0)return;
-           const end=i+4+Number(/Content-Length: (\d+)/i.exec(buf.subarray(0,i).toString())[1]);
-           if(buf.length<end)return;
-           const x=JSON.parse(buf.subarray(i+4,end).toString());buf=buf.subarray(end);
-           if(x.id!==index+1)continue;
-           const {result:r,error}=x;
-           const c=r?.authInfo?.copilotUser;
-           const k=r?.quotaSnapshots?.premium_interactions;
-           const a=c?.quota_snapshots?.premium_interactions;
-           console.log(calls[index],JSON.stringify({code:error?.code,hasResult:!!r, auth:!!r?.authInfo, user:!!c,skuPresent:!!c?.access_type_sku,planPresent:!!c?.copilot_plan,freeSku:c?.access_type_sku==='free_limited_copilot',freePlan:c?.copilot_plan==='free', snapshot:!!a,overage:a?.overage_permitted,quota:!!k,canPay:k?.overageAllowedWithExhaustedQuota,allowed:k?.usageAllowedWithExhaustedQuota,positive:k&&k.remainingPercentage>0,snapshots:Object.keys(r?.quotaSnapshots??{}),detailKeys:Object.keys(r?.details??{}),meterTypes:r?.meters?.map(m=>m.kind), freeIndividual:c?.copilot_plan==='individual_free',freeOther:c?.copilot_plan==='copilot_free',freeSkuOther:c?.access_type_sku==='copilot_free',allowedBySnapshot:a?.overage_permitted===false,quotaKeys:Object.keys(c?.quota_snapshots??{})}));
-           index++; ask();
-           }
+          node <<'NODE'
+          const fs = require('fs'), assert = require('node:assert/strict');
+          const { parseLock } = require('./ci/upstream.cjs');
+          const { changes } = require('./ci/release-sources.cjs');
+          const { summarize } = require('./ci/copilot-summary.cjs');
+          const pins = parseLock(fs.readFileSync('versions.toml','utf8'));
+          const before = { zwrt:'c30d78536dc16669bb247e85bb5248e023d63c21',sing_box:'68c269c0f816ab3740a29f8531ba544e56694506' };
+          const result = summarize('full', process.env.GITHUB_RUN_ID, pins, [], undefined, (key, prev, current) => {
+              const rows = changes(key, {commit:before[key]}, current);
+              console.log(key,rows.length);
+              return rows;
           });
-          ask();setTimeout(()=>{p.kill();process.exit(1)},50000).unref();
+          fs.appendFileSync(process.env.GITHUB_OUTPUT, 'summaries=' + JSON.stringify(result) + '\n');
+          assert.ok(result.sing_box && result.zwrt);
           NODE
+      - name: Read validated output
+        env:
+          NOTES: ${{ steps.notes.outputs.summaries }}
+        run: |
+          node -e "for(const [k,v] of Object.entries(JSON.parse(process.env.NOTES))) console.log(k, v.details)"
