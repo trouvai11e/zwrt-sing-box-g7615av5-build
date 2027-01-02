@@ -35,12 +35,20 @@ function changes() {
         if (/^[1-9]\d{0,14}$/.test(id) && +id < +run && +id > previous) previous = +id;
     }
     const tag = prefix + previous;
-    const range = previous ? `refs/tags/${tag}..${sha}` : sha;
-    const history = execFileSync('git', [
-        'log', '--first-parent', '--no-show-signature', '-13', '--format=%H %s', range, '--'
-    ], { cwd: process.argv[2], encoding: 'utf8' }).trimEnd();
+    const git = (...args) => execFileSync('git', args, { cwd: process.argv[2], encoding: 'utf8' }).trimEnd();
+    const ref = 'refs/tags/' + tag;
+    let promotedMerge;
+    if (previous) {
+        const [target, tree] = git('rev-parse', ref + '^{commit}', ref + '^{tree}').split('\n');
+        const merges = git('log', '--first-parent', '--merges', '--no-show-signature', '--format=%H %P %T',
+            ref + '..' + sha, '--');
+        const [merge, , head, mergedTree] = merges.split('\n').at(-1).split(' ');
+        if (head === target && mergedTree === tree) promotedMerge = merge;
+    }
+    const range = previous ? `${promotedMerge ?? ref}..${sha}` : sha;
+    const history = git('log', '--first-parent', '--no-show-signature', '-13', '--format=%H %s', range, '--');
     const link = previous
-        ? `[与上一同类正式版 ${tag} 比较](${url}/compare/${tag}...${sha})`
+        ? `[与上一同类正式版 ${tag} 比较](${url}/compare/${promotedMerge ?? tag}...${sha})`
         : `首次发布此类构建。[查看提交历史](${url}/commits/${sha})`;
     if (!history) return link + '\n\n相较上一同类正式版没有新增提交。';
     const entries = history.split('\n');
