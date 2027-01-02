@@ -6,7 +6,7 @@
 
 ## 版本检查
 
-在项目根目录用 Node.js 18 或更新版本、Git 和已认证的 GitHub CLI 运行只读查询。
+在项目根目录用 Node.js 18.15.0 或更新版本（[运行器使用 `fs.statfsSync`](https://nodejs.org/download/release/v18.20.8/docs/api/fs.html#fsstatfssyncpath-options)）、Git 和已认证的 GitHub CLI 运行只读查询。
 
 ```bash
 node ci/upstream.cjs discover
@@ -26,9 +26,9 @@ cargo test --locked --bin zwrt-build tests::locked_sing_box_tag -- --exact --ign
 
 1. 先预览并核对上游。仓库 Actions 通用设置保留默认只读权限，创建 PR 需开启 **Allow GitHub Actions to create and approve pull requests**。该设置同时允许工作流批准 PR，本项目脚本只创建 PR，不提交评审。
 2. 要定时自动创建 PR，将仓库 Actions 变量 `UPSTREAM_AUTO_PR` 设为 `true`。未设置或设为 `false` 时定时任务只预览。停用时先关闭该变量，再按需恢复仓库权限。已经开始的任务不会随变量变化自动停止。
-3. 每个上游独立运行。sing-box 只接受版本号上升的正式版，拒绝同标签改指。ZWRT 只接受 GitHub 比较结果为 `ahead` 的默认分支提交。新分支名含目标和基准提交前 12 位，写入前复核 `main`。只允许新建分支和 PR，不强推、合并或关闭已有 PR。
+3. 每个上游独立运行。sing-box 只接受版本号上升的正式版，拒绝同标签改指。ZWRT 只接受 GitHub 比较结果为 `ahead` 的默认分支提交。新分支名含目标和基准提交前 12 位，写入前复核 `main` 和最新上游目标，ZWRT 还会重新检查提交关系。只有首次运行可以创建 PR。要重新尝试，请新建一次运行。只允许新建分支和 PR，不强推、合并或关闭已有 PR。
 4. 已有同类 PR 时保留原审查内容。即使两个 PR 同时通过验证，也要依次处理。先合并和发布一项，再处理另一项。若基准过期，保留原验收资料，经审核关闭过期 PR 后重新发现和验证。相同基准与目标的 PR 被关闭后不会自动重开。建分支后意外中断时，只有父提交和源码树都匹配才会续建 PR。
-5. 创建后由独立只读任务对该提交运行 `Project Validation`，结果见发现任务。候选构建仍要核对原有的 PR 事件验证。使用仓库内置令牌时，GitHub 可能要求维护者在 PR 页面选择 **Approve workflows to run**。先检查提交和版本差异，参见 [GitHub 的触发规则](https://docs.github.com/en/actions/how-tos/write-workflows/choose-when-workflows-run/trigger-a-workflow#triggering-a-workflow-from-a-workflow)。批准检查不会批准合并或启动产品构建。
+5. 创建后由独立只读任务对该提交运行 `Project Validation`，结果见发现任务。候选构建另行核对该分支和提交最近一次已完成的 `pull_request` 验证，并检查对应运行尝试中的作业。仓库内置令牌创建的 PR 需要有写权限的维护者在 PR 页面选择 **Approve workflows to run**。先检查提交和版本差异，参见 [GitHub 的触发规则](https://docs.github.com/en/actions/how-tos/write-workflows/choose-when-workflows-run/trigger-a-workflow#triggering-a-workflow-from-a-workflow)。批准检查不会批准合并或启动产品构建。
 
 查询和验证只读，只有创建任务请求 `contents: write` 和 `pull-requests: write`。不需要个人令牌或 `actions: write`。基础验证不会试编产品或验证设备驱动，实际试编、合并和发布分别确认。
 
@@ -58,7 +58,14 @@ cargo test --locked locked_zwrt_history -- --ignored --nocapture
 bash ci/validate.sh
 ```
 
-`defaults.sh` 模拟 UCI 与 procd。`draft.sh` 使用 Node.js、临时 Git 历史和模拟 gh 测试草稿发布。`ci-build.sh` 用模拟构建器检查两种模式的清单交接、旧目录干扰和内核不一致。三项检查均不访问实际设备或发布接口。若已有大量构建缓存，可以用 git checkout-index 把暂存内容导出到新的干净目录再做规范检查。通过这些测试不能替代固件解包、上机或真实云端测试。
+除 Rust 检查与规范样例外，`ci/validate.sh` 还会运行下列测试。
+
+- `upstream.cjs`、`updates.cjs` 和 `runner.cjs` 验证上游版本解析、升级 PR 和构建进程监管。
+- `test-smoke-zxsec.sh` 用 QEMU 替身检查完整版本。`defaults.sh` 模拟 UCI 与 procd，检查启动条件。
+- `draft.sh` 借助临时 Git 历史和模拟 GitHub API 测试草稿续传与发布说明，并通过 `candidate.cjs` 和 `promotion.cjs` 检查候选交接和发布。
+- `ci-build.sh` 用模拟构建器检查两种模式的清单交接、旧目录干扰和内核不一致。
+
+这些测试不访问实际设备或发布接口。若已有大量构建缓存，可以用 git checkout-index 把暂存内容导出到新的干净目录再做规范检查。通过这些测试不能替代固件解包、上机或真实云端测试。
 
 - 独立构建会检查自定义 Go 模块、静态 ARM64 ELF、完整标签、Cronet、版本、QEMU 配置、环回 HTTP 代理及诊断鉴权。完整构建再测官方静态文件与原生 API。
 - 先按目标板生成并验收无定制服务的救援环境，再叠加正式服务和 Prism 补丁构建升级包。两轮共用本次运行的源码树。工作流只使用构建器成功返回的清单路径。
@@ -92,11 +99,11 @@ bash ci/validate.sh
 
 完整固件编译时每 10 秒采样一次，低于 5 GiB 告警，低于 2 GiB 请求停止本次编译进程组，给诊断日志预留空间。Summary 记录阶段时间、工作目录大小、剩余磁盘、内存和交换区用量。这里的容量是初始保护阈值，峰值是采样结果。快速写入可能在两次采样之间耗尽磁盘。
 
-- **下载停滞。** 每轮 `make download` 每次最多运行 15 分钟。超时或确认临时网络故障后，先清理下载进程，再降低并行度重试一次。检查首次错误与重试诊断。并行输出的最后一个包名不能单独证明该包阻塞。
+- **下载停滞。** 下载监管依赖 util-linux 的 `setpriv --pdeathsig`，用于在监管脚本异常退出时停止同组下载进程。每次 `make download` 最多运行 15 分钟。超时或确认临时网络故障后，先清理下载进程，再降低并行度重试一次。检查首次错误与重试诊断。并行输出的最后一个包名不能单独证明该包阻塞。
 - **编译失败。** 记录首次错误、阶段和并行度。`make world` 失败后不会切换单线程重编。并行数按可用 CPU 计算，并按每个任务至少 1 GiB 可用内存估算上限。该估算不保证峰值内存足够。
 - **源码复用。** CI 优先恢复同架构、版本和配置的归档，找不到时回退到同架构的已验证归档。工作目录为 `tmp/dl`。下载时临时应用 [Make 补丁](../ci/download.patch)，让前序子任务的失败向上传递，并记录 Make 展开后的文件名与预期摘要。编译前撤销补丁。更新 ZWRT 版本时需重新核对这两处上游规则。
-- **源码保存。** 只有能核对 SHA-256 的普通文件才进入 `tmp/verified-dl`。复制后再次校验。若当前轮下载成功、随后编译失败，仍可保存该轮已验证的归档。下载中断、校验失败或取消时不保存。Runner 被强制终止时不能保证保存步骤执行。
-- **编译缓存。** `tmp/ccache` 上限 4 GiB。CI 按系统、架构、版本锁和主机依赖脚本隔离缓存，在固件复核成功后保存。检查 Summary 中的恢复键和 ccache 命中率。恢复缓存不代表所有编译任务都会命中。
+- **源码保存。** 缓存键由架构、版本清单、配置、ZWRT 补丁与 `ci/download.patch` 决定。候选构建、禁用缓存或精确命中时跳过暂存和保存。只有能核对 SHA-256 的普通文件才进入 `tmp/verified-dl`。复制后再次校验。若当前轮下载成功、随后编译失败，已验证的归档可保存到带 `-partial` 后缀的键，供后续构建补齐。下载中断、校验失败或取消时不保存。Runner 被强制终止时不能保证保存步骤执行。
+- **编译缓存。** `tmp/ccache` 上限 4 GiB。CI 按系统、架构、版本锁、配置、ZWRT 补丁和主机依赖脚本隔离缓存。启用缓存的主线构建未精确命中时，待固件复核成功后保存。检查 Summary 中的恢复键和 ccache 命中率。恢复缓存不代表所有编译任务都会命中。
 
 ## 版本适配记录
 

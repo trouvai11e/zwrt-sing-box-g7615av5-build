@@ -17,7 +17,7 @@
 | 硬件加解密 | 启动时探测 `/dev/zx279133-sec`。受支持的 AES 运算可交给 BTTL SEC 引擎。小数据块按阈值走软件路径，设备不可用时回退到软件实现。 |
 | TLS 传输 | 对满足条件的 TCP、TLS 1.3 和 AES-GCM 连接尝试使用 Linux kTLS 发送数据，减少用户态处理。是否生效取决于内核、驱动和实际协商的算法。 |
 | Shadowsocks | 兼容的 AEAD 和 AEAD-2022 连接沿用原协议握手，握手完成后可批量提交数据块，减少中间拷贝与系统调用。 |
-| NNP 直连请求 | sing-box 仅在公网目的 IP 足以确定直连出口时通过 `/dev/nnp` 批量提交地址，排除内网和 FakeIP。[锁定驱动的 DIRECT_BATCH](https://github.com/fxfall/ZWRT/blob/c30d78536dc16669bb247e85bb5248e023d63c21/package/kernel/nnp/src/nnp_ctl_cdev.c#L2193-L2228) 只更新计数，未使用地址和 TTL 写入转发表。 |
+| NNP 直连请求 | sing-box 仅在公网目的 IP 足以确定直连出口时通过 `/dev/nnp` 批量提交地址，排除内网和 FakeIP。[锁定驱动的 DIRECT_BATCH](https://github.com/fxfall/ZWRT/blob/f22099acd62d6c5f49d6ad6ffd9b17e37de28762/package/kernel/nnp/src/nnp_ctl_cdev.c#L2546-L2573) 按地址和 TTL 更新 `direct_ht`。接收路径命中时[只增加计数](https://github.com/fxfall/ZWRT/blob/f22099acd62d6c5f49d6ad6ffd9b17e37de28762/package/kernel/nnp/src/nnp_ctl_cdev.c#L2736-L2761)，不能据此确认硬件转发。 |
 | TUN 收发 | Linux 下根据协议栈和 MTU 自动选择 GSO 分段卸载，减少逐包处理。配置中无需添加已移除的 `gso` 字段。 |
 | 内存管理 | 读取系统内存，为小内存设备调整 Go 垃圾回收频率与内存软上限。显式配置和环境变量优先。例如识别为 512 MiB 档时，默认使用 `GOGC=50` 和 56 MiB 软上限。 |
 
@@ -49,7 +49,7 @@ Prism 的动态直连集合按目的 IP 匹配。若命中规则或之前检查�
 | 完整固件 | ZWRT G7615AV5 · 2027.01.01 · sing-box v1.14.13 · Build 1 | `g7615av5-full-<GITHUB_RUN_ID>` |
 | 独立内核 | sing-box v1.14.13 ZXSEC · ARM64 · 2027.01.01 · Build 2 | `g7615av5-sing-box-<GITHUB_RUN_ID>` |
 
-日期按创建草稿时的北京时间计算。标题中的 Build 采用该工作流的运行序号 `GITHUB_RUN_NUMBER`，两种模式共用序号。Tag 仍使用 Run ID。重跑同一次工作流沿用原 Tag，新触发一次会获得新 Tag。
+草稿标题采用创建时的北京时间。运行 `Publish Candidate` 正式发布时，工作流会按发布当天的北京时间重新生成标题。Build 和 Tag 分别沿用原构建工作流的运行序号 `GITHUB_RUN_NUMBER` 和运行 ID `GITHUB_RUN_ID`。重跑同一次工作流沿用原 Tag，新触发一次会获得新 Tag。
 
 [中文发布说明](ci/release-notes.cjs) 从已验收的 `build-info.json` 读取组件版本，附上构建记录和源码链接。按同一模式的上一个正式版列出最近 12 条主线提交及完整比较链接。首次发布附提交历史，完整固件另含迁移、无线初始化、已知限制和微码许可说明。仅普通主分支构建可在核对附件和说明后手动点击 **Publish release**。
 
@@ -57,12 +57,12 @@ LuCI 系统版本使用锁定 ZWRT 源码的真实修订号。构建会核对镜
 
 ## 选择插件
 
-编辑 [configs/g7615av5.config](configs/g7615av5.config)，搜索中文用途或包名。删除所需组内 `CONFIG_` 前的 `# `，一起打开依赖和简体中文包，保留说明行。提交后手动运行 `full`。例如启用网页终端时，修改后应为
+编辑 [configs/g7615av5.config](configs/g7615av5.config)，搜索中文用途或包名。删除所需组内 `CONFIG_` 前的 `# `，一起打开依赖和简体中文包，保留说明行。提交后手动运行 `full`。网页终端默认开启。要加装定时唤醒插件，可将对应两行改为
 
 ```ini
-# 网页终端，仅供可信管理网络访问
-CONFIG_PACKAGE_luci-app-ttyd=y
-CONFIG_PACKAGE_luci-i18n-ttyd-zh-cn=y
+# 定时唤醒局域网设备
+CONFIG_PACKAGE_luci-app-timewol=y
+CONFIG_PACKAGE_luci-i18n-timewol-zh-cn=y
 ```
 
 文件按固定版本的 G7615AV5 目标整理，178 个 LuCI 应用中内置 12 个，包括 CPU 调频、防火墙、软件包管理、Prism、FTTR、PON、中兴硬件 SQM、NPU 诊断、固件更新、网页终端、文件管理器和网络唤醒。Prism 和 SQM 整形默认关闭。另有 7 个主题、8 个管理模块、29 个协议插件以及常用工具。
@@ -116,7 +116,7 @@ CONFIG_PACKAGE_luci-i18n-ttyd-zh-cn=y
 
 救援镜像和正式镜像各执行一轮源码下载。每次 `make download` 限时 15 分钟，超时或明确的临时网络故障最多重试一次。`make world` 首次失败就停止。排障时先看[下载、编译和缓存](docs/build.md#下载编译和缓存)。
 
-在大小写敏感的 Linux 文件系统工作，使用普通用户。需要 Git、sudo 和 rustup。先检查 [主机安装脚本](ci/host.sh)，它会通过 apt 安装构建依赖。rustup 使用仓库指定的工具链。Go 和 Zig 下载到项目临时目录，校验后使用。
+在大小写敏感的 Linux 文件系统工作，使用普通用户。需要 Git、sudo 和 rustup。先检查 [主机安装脚本](ci/host.sh)，它会通过 apt 安装构建依赖。rustup 使用仓库指定的工具链。构建器将工具链下载到项目临时目录并校验。`full --core-from` 复用已构建的内核，只需准备 Go，跳过 Zig 下载和解压。
 
 ```bash
 bash ci/host.sh full
@@ -136,6 +136,6 @@ cargo run --locked --release -- build full
 ## 上游与许可
 
 - [sing-box](https://github.com/SagerNet/sing-box/tree/e154af25aba0511eb2d8efd89178c5e2ed619007) 和 [定制内核许可](licenses/sing-box.txt)。保留补丁中的原始版权与 SPDX 信息。
-- [ZWRT](https://github.com/fxfall/ZWRT/tree/c30d78536dc16669bb247e85bb5248e023d63c21) 和其中的 Prism、OpenWrt 组件依各自许可证分发。
+- [ZWRT](https://github.com/fxfall/ZWRT/tree/f22099acd62d6c5f49d6ad6ffd9b17e37de28762) 和其中的 Prism、OpenWrt 组件依各自许可证分发。
 - [官方 Dashboard](https://github.com/SagerNet/sing-box-dashboard/tree/32dbf1c247447a3bfd972c9f545c661ae12e7e56) 的静态资源与 licenses 目录一同打包。
-- ZWRT 的 NNP 微码另有[非商业分发条款](https://github.com/fxfall/ZWRT/blob/c30d78536dc16669bb247e85bb5248e023d63c21/package/firmware/zte/LICENSE.nnp-firmware)。保留原二进制、配套清单和声明。该提交的 zx279133 子目录与顶层 SHA256SUMS 记录不一致，构建以顶层记录和实际微码比对。公开发布前应核对所有组件的源码、声明和分发义务。
+- ZWRT 的 NNP 微码另有[非商业分发条款](https://github.com/fxfall/ZWRT/blob/f22099acd62d6c5f49d6ad6ffd9b17e37de28762/package/firmware/zte/LICENSE.nnp-firmware)。保留原二进制、配套清单和声明。该提交的顶层与 `zx279133` 子目录清单中，两份微码的 SHA-256 均一致。构建时用顶层 `SHA256SUMS` 校验镜像中的微码。公开发布前应核对所有组件的源码、声明和分发义务。
